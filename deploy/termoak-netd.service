@@ -6,8 +6,9 @@ Wants=network-online.target
 # Up before the server, so features.networks is on from its first check.
 Before=termoak-server.service termoak-sessions.service
 
-# Joins the users' WireGuard networks and Tailscale/Headscale tailnets in
-# user space (no TUN, no root, no routes) for termoak-server, which talks to it over the socket below
+# Joins the users' WireGuard networks, Tailscale/Headscale tailnets and
+# ZeroTier networks in user space (no TUN, no root, no routes) for
+# termoak-server, which talks to it over the socket below
 # ([networks] netd_socket in /etc/termoak/config.toml). Same user as
 # termoak-server: the socket is 0600 and only that user (and root) may use
 # it. Another user: --socket-group <group> (mode 0660) or --allow-uids.
@@ -22,8 +23,10 @@ Environment=TERMOAK_NETD_IDLE=15m
 # Environment=TERMOAK_NETD_MAX_STREAMS=256
 # Tailscale/Headscale nodes up at once (2-3 MiB each in a small tailnet).
 # Environment=TERMOAK_NETD_MAX_TAILSCALE=16
-# Persistent Tailscale nodes (ephemeral: false) keep their state here
-# (STATE_DIRECTORY); ephemeral ones only scratch files.
+# ZeroTier worker processes up at once (termoak-zt-worker, if installed).
+# Environment=TERMOAK_NETD_MAX_ZEROTIER=16
+# Persistent Tailscale/ZeroTier nodes keep their state here
+# (STATE_DIRECTORY); ephemeral Tailscale nodes only scratch files.
 StateDirectory=termoak-netd
 StateDirectoryMode=0700
 Restart=on-failure

@@ -42,11 +42,14 @@ type Limits struct {
 // systemd unit, with room for the WireGuard networks and the connections.
 const DefaultMaxTailscale = 16
 
+// DefaultMaxZerotier: ZeroTier worker processes up at the same time by default.
+const DefaultMaxZerotier = 16
+
 // DefaultLimits are the defaults of the command line.
 func DefaultLimits() Limits {
 	return Limits{
 		MaxNetworks:        64,
-		KindMax:            map[string]int{"tailscale": DefaultMaxTailscale},
+		KindMax:            map[string]int{"tailscale": DefaultMaxTailscale, "zerotier": DefaultMaxZerotier},
 		MaxStreams:         256,
 		Idle:               15 * time.Minute,
 		MaxDialTimeout:     2 * time.Minute,

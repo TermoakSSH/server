@@ -474,7 +474,9 @@ netd/
   `LogValue` without them; wireguard-go only logs peers' short public keys).
 - **Kinds.** Backends register by kind (`netd.Register`). WireGuard is
   always built in; Tailscale (`tsnet`, phase 2a, §6.6) is behind the
-  `tailscale` build tag and ZeroTier (libzt, phase 6) will be too. Without
+  `tailscale` build tag; ZeroTier (`termoak-zt-worker`, phase 6a, §6.7) is
+  enabled automatically whenever `termoak-zt-worker` is installed next to
+  `termoak-netd` (or via `-zt-worker` / `TERMOAK_NETD_ZT_WORKER`). Without
   them those kinds answer `unsupported_kind` (→ the server's
   `network_unavailable`) and `hello` does not list them.
 - **Shutdown** (SIGTERM/SIGINT): stops accepting, takes every network
@@ -589,6 +591,66 @@ a refused key (never echoed), persistent nodes (same node after a restart,
 `Forget`, `CloseAndForget`). Without the tag: configuration, state mapping,
 MagicDNS resolution and the state directory. QA (`./run.sh tailscale`):
 Headscale in Docker (§9).
+
+### 6.7 ZeroTier (phase 6a)
+
+`internal/zt` (pure Go) + `termoak-zt-worker` (`netd/zt-worker/`, C++17
+linked statically against `libzt` 1.8.10, ~2.6 MB). `libzt` 1.8.10's BSL 1.1
+Change Date was **2026-01-01** (and its bundled `ZeroTierOne` 2025-01-01),
+so both are under **Apache License 2.0**, compatible with AGPL-3.0-only.
+
+**Process isolation per network.** Because `libzt` runs a single ZeroTier
+node + lwIP stack per OS process (`zts_node_start`), `termoak-netd` spawns
+one isolated `termoak-zt-worker` child process per active ZeroTier network
+(with `PR_SET_PDEATHSIG=SIGTERM` so workers never outlive netd). This gives
+hard OS-level isolation between users' ZeroTier networks while keeping
+`termoak-netd` itself pure Go (`CGO_ENABLED=0`). If `termoak-zt-worker` is
+absent (or `-zt-worker=none`), `hello` omits `"zerotier"` and ZeroTier
+networks return `unsupported_kind`.
+
+**Configuration** (`Network.zerotier` + secret):
+
+| field | default | notes |
+|---|---|---|
+| `network_id` | required | 16 lowercase hexadecimal digits |
+| `central_url` | `https://api.zerotier.com` | ZeroTier Central API v1 (`Authorization: token <token>`) or self-hosted controller URL ending in `/controller` (`X-ZT1-Auth: <token>`). Only used when `api_token` is set |
+| secret `api_token` | none | optional ZeroTier Central / controller API token. With it, netd auto-authorizes the server's node on startup, lists authorized members for "Import hosts", resolves member names when dialling, and removes the member on `forget`. Without it, the user authorizes `node.node_id` (10 hex digits) manually in ZeroTier Central |
+
+**State & limits.** Each network's cryptographic identity (`identity.secret`,
+`identity.public`) is stored in `<state-dir>/zerotier/<network-uuid>/`
+(0700), so manual authorization in ZeroTier Central survives idle restarts.
+`down` with `forget` (deleted network) deletes the member via Central API
+(best effort) and removes the directory. Concurrent ZeroTier workers are
+capped by `--max-zerotier` / `TERMOAK_NETD_MAX_ZEROTIER` (default 16, LRU
+eviction of idle networks). Custom root servers / offline planets can be
+loaded with `--zt-roots` / `TERMOAK_NETD_ZT_ROOTS`.
+
+**Worker protocol** (local Unix stream socket, `0600`, one JSON line in/out):
+- `{"op":"status"}` → node online, `node_id`, `net_status` (`OK`,
+  `ACCESS_DENIED`, `NOT_FOUND`, `PORT_ERROR`, `CLIENT_TOO_OLD`,
+  `REQUESTING_CONFIGURATION`), `transport_ready`, `net_name`, `addresses`,
+  `routes`, `rx_bytes`, `tx_bytes`.
+- `{"op":"dial","host":"<ip>","port":22,"timeout_ms":20000}` → non-blocking
+  `zts_bsd_connect` + `zts_bsd_poll`; on `{"ok":true}` the Unix connection
+  bridges directly to the lwIP TCP socket with half-close support.
+- `{"op":"stop"}` → `zts_net_leave`, `zts_node_stop`, `zts_node_free`, exit.
+
+**UI checklist (phases 6b web+desktop, 6c Android+iOS):**
+- Show ZeroTier in the network kind selector when `features.network_kinds`
+  includes `"zerotier"`.
+- Form: Name, 16-hex Network ID (`zerotier.network_id`), optional API token
+  (`secret.api_token`, write-only, with keep/replace/remove on edit), and
+  Advanced: Central / controller URL (`zerotier.central_url`, placeholder
+  `https://api.zerotier.com`).
+- Status: `needs_auth` (`auth: "approval"`) shows `node.node_id` with a
+  copy button ("Authorize this node ID in ZeroTier Central → Members"),
+  polling until `up`; `up` shows assigned IP(s), network name (`tailnet`)
+  and `node.node_id`.
+- Import hosts (`GET /networks/{id}/peers`): lists authorized members with
+  online indicator, IP and name (explains that a Central API token is
+  needed when absent).
+- Host editor hint: ZeroTier IP (e.g. `10.147.20.x`) or member name (when
+  an API token is configured).
 
 ## 7. Security model
 

@@ -86,6 +86,13 @@ func Register(kind string, b Backend) {
 	backends[kind] = b
 }
 
+// Unregister removes a kind (e.g. when -zt-worker=none disables ZeroTier).
+func Unregister(kind string) {
+	backendsMu.Lock()
+	defer backendsMu.Unlock()
+	delete(backends, kind)
+}
+
 func backendFor(kind string) (Backend, bool) {
 	backendsMu.RLock()
 	defer backendsMu.RUnlock()
@@ -122,5 +129,5 @@ func forgetters() []Forgetter {
 // unsupported_kind instead of "unknown kind").
 var plannedKinds = map[string]string{
 	"tailscale": "this termoak-netd cannot join Tailscale or Headscale networks (it was built without the tailscale tag)",
-	"zerotier":  "this termoak-netd cannot join ZeroTier networks (it was built without libzt)",
+	"zerotier":  "this termoak-netd cannot join ZeroTier networks (termoak-zt-worker is not installed)",
 }

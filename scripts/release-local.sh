@@ -21,11 +21,13 @@
 # Dockerfile installs). Two builds per architecture:
 #   termoak-server-vX.Y.Z-linux-<arch>.tar.gz           without networks
 #   termoak-server-networks-vX.Y.Z-linux-<arch>.tar.gz  with networks: the same
-#     server plus termoak-netd (netd/, Go, static; WireGuard and, with the
-#     `tailscale` build tag, Tailscale/Headscale) and its systemd unit
+#     server plus termoak-netd (netd/, Go, static; WireGuard, Tailscale/Headscale
+#     with the `tailscale` build tag, and ZeroTier via termoak-zt-worker) and its
+#     systemd unit
 # termoak-netd is built (and tested) in the official Go image
 # (GO_IMAGE, default golang:1.27-bookworm); NETWORKS=0 skips it, NETD_TESTS=0
-# skips its tests, NETD_TAGS="" builds it without Tailscale.
+# skips its tests, NETD_TAGS="" builds it without Tailscale, ZEROTIER=0 skips
+# termoak-zt-worker.
 #
 # publish creates the <component>-vX.Y.Z release with the contents of
 # dist/<component>/, using the GitHub API (curl, no `gh`). It is created as a
@@ -252,11 +254,18 @@ package_networks() {
     plain="$dist/termoak-$component-v$version-linux-$arch.tar.gz"
     [[ -f "$plain" ]] || continue
     build_netd "$goarch"
+    if [[ "${ZEROTIER:-1}" != 0 ]]; then
+      say "termoak-zt-worker $version: linux/$goarch"
+      "$root/netd/zt-worker/build.sh" "$goarch" "$version"
+    fi
     d="termoak-$component-networks-v$version-linux-$arch"
     work="$(mktemp -d)"
     mkdir "$work/$d"
     tar xzf "$plain" -C "$work/$d" --strip-components=1
     cp "$root/target/netd/$goarch/termoak-netd" deploy/termoak-netd.service docs/NETWORKS.md "$work/$d/"
+    if [[ "${ZEROTIER:-1}" != 0 ]]; then
+      cp "$root/target/netd/$goarch/termoak-zt-worker" "$work/$d/"
+    fi
     tar czf "$dist/$d.tar.gz" -C "$work" "$d"
     rm -rf "$work"
   done

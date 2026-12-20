@@ -37,8 +37,12 @@ func init() {
 
 // backendOptions are the command line options the backends need.
 type backendOptions struct {
-	// StateDir: where backends keep state (persistent Tailscale nodes).
+	// StateDir: where backends keep state (persistent Tailscale/ZeroTier nodes).
 	StateDir string
+	// ZerotierWorker: optional path to termoak-zt-worker ("none" disables ZeroTier).
+	ZerotierWorker string
+	// ZerotierRoots: optional custom planet/roots file for termoak-zt-worker.
+	ZerotierRoots string
 }
 
 // backendSetup configures the backends after the flags are parsed (files
@@ -107,7 +111,10 @@ func serve(args []string) int {
 	fs.IntVar(&limits.MaxNetworks, "max-networks", envInt("TERMOAK_NETD_MAX_NETWORKS", limits.MaxNetworks), "networks up at the same time (TERMOAK_NETD_MAX_NETWORKS)")
 	fs.IntVar(&limits.MaxStreams, "max-streams", envInt("TERMOAK_NETD_MAX_STREAMS", limits.MaxStreams), "open connections per network (TERMOAK_NETD_MAX_STREAMS)")
 	maxTailscale := fs.Int("max-tailscale", envInt("TERMOAK_NETD_MAX_TAILSCALE", limits.KindMax["tailscale"]), "Tailscale/Headscale nodes up at the same time (each takes 10-20 MiB) (TERMOAK_NETD_MAX_TAILSCALE)")
-	stateDir := fs.String("state-dir", env("TERMOAK_NETD_STATE_DIR", defaultStateDir()), "state directory: persistent Tailscale nodes and the scratch files of ephemeral ones (TERMOAK_NETD_STATE_DIR; default systemd's STATE_DIRECTORY)")
+	maxZerotier := fs.Int("max-zerotier", envInt("TERMOAK_NETD_MAX_ZEROTIER", limits.KindMax["zerotier"]), "ZeroTier worker processes up at the same time (TERMOAK_NETD_MAX_ZEROTIER)")
+	ztWorker := fs.String("zt-worker", env("TERMOAK_NETD_ZT_WORKER", ""), "path to termoak-zt-worker (default: sibling binary or PATH; 'none' disables ZeroTier) (TERMOAK_NETD_ZT_WORKER)")
+	ztRoots := fs.String("zt-roots", env("TERMOAK_NETD_ZT_ROOTS", ""), "optional custom ZeroTier planet/roots file (TERMOAK_NETD_ZT_ROOTS)")
+	stateDir := fs.String("state-dir", env("TERMOAK_NETD_STATE_DIR", defaultStateDir()), "state directory: persistent Tailscale/ZeroTier nodes and the scratch files of ephemeral ones (TERMOAK_NETD_STATE_DIR; default systemd's STATE_DIRECTORY)")
 	fs.DurationVar(&limits.MaxDialTimeout, "max-dial-timeout", envDuration("TERMOAK_NETD_MAX_DIAL_TIMEOUT", limits.MaxDialTimeout), "cap on a dial's timeout_ms (TERMOAK_NETD_MAX_DIAL_TIMEOUT)")
 	logFormat := fs.String("log-format", env("TERMOAK_NETD_LOG_FORMAT", "text"), "text or json (TERMOAK_NETD_LOG_FORMAT)")
 	logLevel := fs.String("log-level", env("TERMOAK_NETD_LOG_LEVEL", "info"), "debug, info, warn or error (TERMOAK_NETD_LOG_LEVEL)")
@@ -159,9 +166,13 @@ func serve(args []string) int {
 		perm = os.FileMode(m)
 	}
 
-	limits.KindMax = map[string]int{"tailscale": *maxTailscale}
+	limits.KindMax = map[string]int{"tailscale": *maxTailscale, "zerotier": *maxZerotier}
 	for _, setup := range backendSetup {
-		setup(backendOptions{StateDir: *stateDir}, log)
+		setup(backendOptions{
+			StateDir:       *stateDir,
+			ZerotierWorker: *ztWorker,
+			ZerotierRoots:  *ztRoots,
+		}, log)
 	}
 
 	ln, err := netd.Listen(*socket, perm, gid)
@@ -184,7 +195,7 @@ func serve(args []string) int {
 	log.Info("termoak-netd listening", "version", netd.Version, "socket", *socket,
 		"mode", fmt.Sprintf("%04o", perm), "kinds", netd.Kinds(), "idle", limits.Idle.String(),
 		"max_networks", limits.MaxNetworks, "max_streams", limits.MaxStreams, "max_tailscale", *maxTailscale,
-		"state_dir", *stateDir)
+		"max_zerotier", *maxZerotier, "state_dir", *stateDir)
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	select {
