@@ -40,7 +40,7 @@ case "$arch" in
   arm64)
     cxx="aarch64-linux-gnu-g++"
     cc="aarch64-linux-gnu-gcc"
-    cmake_extra="-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++"
+    cmake_extra="-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ -DCMAKE_CXX_FLAGS=-march=armv8-a+crypto"
     ;;
   *)
     echo "error: unsupported arch: $arch (use amd64 or arm64)" >&2
