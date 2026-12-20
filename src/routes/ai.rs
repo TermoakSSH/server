@@ -28,6 +28,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/ai/tasks", get(list).post(create))
         .route("/api/v1/ai/tasks/{id}", get(one).delete(remove))
         .route("/api/v1/ai/tasks/{id}/messages", post(message))
+        .route("/api/v1/ai/tasks/{id}/retry", post(retry))
         .route("/api/v1/ai/tasks/{id}/cancel", post(cancel))
         .route("/api/v1/ai/tasks/{id}/mode", post(set_mode))
         .route("/api/v1/ai/tasks/{id}/events", get(events))
@@ -73,6 +74,7 @@ async fn providers(State(st): State<AppState>, u: AuthUser) -> ApiResult<Json<Va
         "fallback": st.ai.config().fallback,
         "default_mode": st.ai.config().default_mode,
         "providers": providers,
+        "profiles": termoak_ai::builtin_profiles(),
     })))
 }
 
@@ -556,6 +558,31 @@ async fn message(
                 req.provider.as_deref(),
                 req.effort.as_deref(),
             )
+            .await?,
+    ))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RetryTask {
+    /// Optional provider (`key` or `key::model`; `""` resets to default) to
+    /// re-run the last user message with.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Optional reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`;
+    /// `""` resets to default).
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+async fn retry(
+    State(st): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Id>,
+    Json(req): Json<RetryTask>,
+) -> ApiResult<Json<TaskView>> {
+    Ok(Json(
+        st.ai
+            .retry_last_message(u.id(), id, req.provider.as_deref(), req.effort.as_deref())
             .await?,
     ))
 }

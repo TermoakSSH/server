@@ -942,4 +942,44 @@ async fn multi_ai_providers_custom_endpoint_and_live_switch() {
     assert_eq!(after["status"], "completed", "{after}");
     assert_eq!(after["used_provider"], "deepseek::deepseek-reasoner");
     assert_eq!(last_call(&seen).1, "deepseek-reasoner");
+
+    // 5. Retry the last user turn with a different AI provider (gemini::gemini-2.5-flash).
+    let providers_resp = srv
+        .ok(Method::GET, "/api/v1/ai/providers", &token, None)
+        .await;
+    assert!(
+        providers_resp["profiles"]
+            .as_array()
+            .is_some_and(|p| p.iter().any(|x| x["id"] == "security_audit"))
+    );
+    srv.ok(
+        Method::POST,
+        &format!("/api/v1/ai/tasks/{task_id}/retry"),
+        &token,
+        Some(json!({
+            "provider": "gemini::gemini-2.5-flash",
+            "effort": "low"
+        })),
+    )
+    .await;
+    let mut retried = json!({});
+    for _ in 0..80 {
+        retried = srv
+            .ok(
+                Method::GET,
+                &format!("/api/v1/ai/tasks/{task_id}?messages=true"),
+                &token,
+                None,
+            )
+            .await;
+        if retried["status"] == "completed" || retried["status"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(retried["status"], "completed", "{retried}");
+    assert_eq!(retried["used_provider"], "gemini::gemini-2.5-flash");
+    assert_eq!(last_call(&seen).1, "gemini-2.5-flash");
+    // Message count should stay 4 (u1, a1, u2, a2_retried) rather than growing to 6.
+    assert_eq!(retried["messages"].as_array().unwrap().len(), 4);
 }
