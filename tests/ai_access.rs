@@ -816,3 +816,130 @@ async fn subscription_usage_spends_the_credit() {
     assert_eq!(srv.run_task(&free).await["status"], "completed");
     assert_eq!(micros(&srv.access(&free).await["spent_usd"]), 0);
 }
+
+#[tokio::test]
+async fn multi_ai_providers_custom_endpoint_and_live_switch() {
+    let (mock_url, seen) = mock_ai().await;
+    let mut ai = AiConfig {
+        default: "gemini".into(),
+        fallback: Vec::new(),
+        allowed_custom_urls: vec![mock_url.clone()],
+        ..Default::default()
+    };
+    for (key, model) in [("gemini", "gemini-2.5-pro"), ("deepseek", "deepseek-chat")] {
+        ai.providers.insert(
+            key.into(),
+            ProviderConfig {
+                driver: Driver::OpenaiChat,
+                label: Some(key.into()),
+                base_url: Some(mock_url.clone()),
+                model: Some(model.into()),
+                models: vec![model.into()],
+                ..Default::default()
+            },
+        );
+    }
+    let srv = Srv::start_with(ai, 1.0).await;
+    let (token, _) = srv.register("multi@termoak.test").await;
+
+    // 1. Access advertises all new BYOK providers including `custom`.
+    let acc = srv.access(&token).await;
+    let provs = acc["providers"].as_array().unwrap();
+    for expected in [
+        "claude",
+        "gpt",
+        "gemini",
+        "deepseek",
+        "mistral",
+        "groq",
+        "xai",
+        "openrouter",
+        "opencode-api",
+        "custom",
+    ] {
+        assert!(
+            provs.iter().any(|p| p["provider"] == expected),
+            "missing provider {expected} in {provs:?}"
+        );
+    }
+    let custom_meta = provs.iter().find(|p| p["provider"] == "custom").unwrap();
+    assert_eq!(custom_meta["requires_base_url"], true);
+    assert_eq!(custom_meta["key_optional"], true);
+
+    // 2. Custom rejects private URLs outside allowed_custom_urls (SSRF guard).
+    let (status, _) = srv
+        .call(
+            Method::PUT,
+            "/api/v1/me/ai/keys/custom",
+            &token,
+            Some(json!({"base_url": "http://169.254.169.254/latest", "model": "llama3"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 3. Custom works keyless against an allowed endpoint and lists models.
+    let saved = srv
+        .ok(
+            Method::PUT,
+            "/api/v1/me/ai/keys/custom",
+            &token,
+            Some(json!({"base_url": mock_url, "model": "llama3.2"})),
+        )
+        .await;
+    assert_eq!(saved["base_url"], mock_url);
+    assert_eq!(saved["model"], "llama3.2");
+    assert_eq!(saved["hint"], "");
+
+    // 4. Configure gemini + deepseek keys, start a task on gemini, then switch
+    //    live to deepseek::deepseek-reasoner with effort="high" on the next message.
+    srv.ok(
+        Method::PUT,
+        "/api/v1/me/ai/keys/gemini",
+        &token,
+        Some(json!({"key": USER_KEY})),
+    )
+    .await;
+    srv.ok(
+        Method::PUT,
+        "/api/v1/me/ai/keys/deepseek",
+        &token,
+        Some(json!({"key": USER_KEY})),
+    )
+    .await;
+
+    let t = srv.run_task_with(&token, Some("gemini")).await;
+    assert_eq!(t["status"], "completed", "{t}");
+    assert_eq!(t["used_provider"], "gemini::gemini-2.5-pro");
+    let task_id = t["id"].as_str().unwrap().to_string();
+
+    srv.ok(
+        Method::POST,
+        &format!("/api/v1/ai/tasks/{task_id}/messages"),
+        &token,
+        Some(json!({
+            "text": "now switch models",
+            "provider": "deepseek::deepseek-reasoner",
+            "effort": "high"
+        })),
+    )
+    .await;
+
+    let mut after = json!({});
+    for _ in 0..80 {
+        after = srv
+            .ok(
+                Method::GET,
+                &format!("/api/v1/ai/tasks/{task_id}?messages=false"),
+                &token,
+                None,
+            )
+            .await;
+        if after["status"] == "completed" || after["status"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(after["status"], "completed", "{after}");
+    assert_eq!(after["used_provider"], "deepseek::deepseek-reasoner");
+    assert_eq!(last_call(&seen).1, "deepseek-reasoner");
+}

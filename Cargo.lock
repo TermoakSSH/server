@@ -3705,8 +3705,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-ai"
-version = "0.7.0"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0#12b6b230b2866eb411322ee9a3610f1d8be9b16c"
+version = "0.8.0-next.1"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.1#65fb5a191c9aee3bd449e8166214e5e7cb08ed66"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3730,8 +3730,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-client"
-version = "0.7.0"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0#12b6b230b2866eb411322ee9a3610f1d8be9b16c"
+version = "0.8.0-next.1"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.1#65fb5a191c9aee3bd449e8166214e5e7cb08ed66"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3760,8 +3760,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-core"
-version = "0.7.0"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0#12b6b230b2866eb411322ee9a3610f1d8be9b16c"
+version = "0.8.0-next.1"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.1#65fb5a191c9aee3bd449e8166214e5e7cb08ed66"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -3793,8 +3793,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-ffi"
-version = "0.7.0"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0#12b6b230b2866eb411322ee9a3610f1d8be9b16c"
+version = "0.8.0-next.1"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.1#65fb5a191c9aee3bd449e8166214e5e7cb08ed66"
 dependencies = [
  "alacritty_terminal",
  "async-trait",
@@ -3823,7 +3823,7 @@ dependencies = [
 
 [[package]]
 name = "termoak-server"
-version = "0.7.0"
+version = "0.8.0-next.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3874,8 +3874,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-ssh"
-version = "0.7.0"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0#12b6b230b2866eb411322ee9a3610f1d8be9b16c"
+version = "0.8.0-next.1"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.1#65fb5a191c9aee3bd449e8166214e5e7cb08ed66"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3898,8 +3898,8 @@ dependencies = [
 
 [[package]]
 name = "termoak-update"
-version = "0.7.0"
-source = "git+https://github.com/TermoakSSH/core?tag=v0.7.0#12b6b230b2866eb411322ee9a3610f1d8be9b16c"
+version = "0.8.0-next.1"
+source = "git+https://github.com/TermoakSSH/core?tag=v0.8.0-next.1#65fb5a191c9aee3bd449e8166214e5e7cb08ed66"
 dependencies = [
  "base64 0.22.1",
  "chrono",

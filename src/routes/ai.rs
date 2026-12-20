@@ -49,6 +49,10 @@ pub fn routes() -> Router<AppState> {
             put(set_key).delete(delete_key),
         )
         .route("/api/v1/me/ai/keys/{provider}/test", post(test_key))
+        .route(
+            "/api/v1/me/ai/keys/{provider}/models",
+            post(discover_key_models),
+        )
         .route("/api/v1/me/ai/access", get(access))
 }
 
@@ -83,31 +87,42 @@ const MAX_MODEL_LEN: usize = 128;
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SetAiKey {
     /// The API key. It is stored encrypted and never returned. Optional when
-    /// a key is already saved: then only the model changes.
+    /// a key is already saved (only model/base_url change) or for `custom`
+    /// keyless endpoints (e.g. Ollama / LM Studio).
     #[serde(default)]
     pub key: Option<String>,
     /// Model to use with it (the provider's default when absent or `null`).
     #[serde(default)]
     pub model: Option<String>,
+    /// Custom base URL for OpenAI-compatible endpoints (`custom` provider only).
+    #[serde(default)]
+    pub base_url: Option<String>,
 }
 
-/// `POST /api/v1/me/ai/keys/{provider}/test` (the body is optional).
+/// `POST /api/v1/me/ai/keys/{provider}/test` and `/models` (the body is optional).
 #[derive(Debug, Default, Deserialize, ToSchema)]
 pub struct TestAiKey {
     /// Key to check before saving it; the saved one otherwise.
     #[serde(default)]
     pub key: Option<String>,
+    /// Custom base URL to check before saving it (`custom` provider only).
+    #[serde(default)]
+    pub base_url: Option<String>,
 }
 
 /// One of your own API keys (never the key itself).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AiKeyView {
-    /// `claude`, `gpt`, `openrouter` or `opencode-api`.
+    /// `claude`, `gpt`, `gemini`, `deepseek`, `mistral`, `groq`, `xai`,
+    /// `openrouter`, `opencode-api` or `custom`.
     pub provider: String,
     /// Display name of the provider.
     pub label: String,
     /// Model chosen for it (`null` = the provider's default).
     pub model: Option<String>,
+    /// Custom base URL (`custom` provider only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
     /// Last 4 characters of the key.
     pub hint: String,
     pub created_at: i64,
@@ -133,6 +148,10 @@ pub struct AiKeyProvider {
     pub default_model: Option<String>,
     /// Suggested models (others can be typed).
     pub models: Vec<String>,
+    /// True for `custom` (OpenAI-compatible / Ollama): user must enter a base URL.
+    pub requires_base_url: bool,
+    /// True when the endpoint may work without an API key.
+    pub key_optional: bool,
 }
 
 /// Your AI situation, so clients can explain it.
@@ -210,6 +229,32 @@ fn clean_model(model: Option<&str>) -> ApiResult<Option<String>> {
     Ok(Some(model.to_string()))
 }
 
+fn clean_base_url(st: &AppState, provider: &str, url: Option<&str>) -> ApiResult<Option<String>> {
+    let Some(raw) = url.map(str::trim).filter(|u| !u.is_empty()) else {
+        return Ok(None);
+    };
+    if provider != termoak_ai::CUSTOM_PROVIDER {
+        return Err(ApiError::bad_request(
+            "base_url is only allowed for the custom provider",
+        ));
+    }
+    if raw.len() > MAX_KEY_LEN {
+        return Err(ApiError::bad_request(format!(
+            "base_url is too long (maximum {MAX_KEY_LEN} characters)"
+        )));
+    }
+    let egress = crate::egress::Egress::new(&st.config.ai.allowed_custom_urls);
+    let parsed = egress
+        .check_url(raw)
+        .map_err(|e| ApiError::bad_request(format!("invalid base_url: {e}")))?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ApiError::bad_request(
+            "invalid base_url: cannot carry a query or fragment",
+        ));
+    }
+    Ok(Some(raw.trim_end_matches('/').to_string()))
+}
+
 fn own_key_providers(st: &AppState) -> Vec<AiKeyProvider> {
     let registry = st.ai.registry();
     termoak_ai::OWN_KEY_PROVIDERS
@@ -223,11 +268,14 @@ fn own_key_providers(st: &AppState) -> Vec<AiKeyProvider> {
                     models.push(m.clone());
                 }
             }
+            let is_custom = *p == termoak_ai::CUSTOM_PROVIDER;
             Some(AiKeyProvider {
                 provider: p.to_string(),
                 label: cfg.label.clone().unwrap_or_else(|| p.to_string()),
                 default_model: cfg.model.clone(),
                 models,
+                requires_base_url: is_custom,
+                key_optional: is_custom,
             })
         })
         .collect()
@@ -238,6 +286,7 @@ fn key_view(st: &AppState, k: termoak_core::store::ai_keys::UserAiKey) -> AiKeyV
         label: provider_label(st, &k.provider),
         provider: k.provider,
         model: k.model,
+        base_url: k.base_url,
         hint: k.hint,
         created_at: k.created_at,
         updated_at: k.updated_at,
@@ -256,18 +305,44 @@ async fn set_key(
     Json(req): Json<SetAiKey>,
 ) -> ApiResult<Json<AiKeyView>> {
     check_provider(&st, &provider)?;
-    let key = req.key.as_deref().map(clean_key).transpose()?;
+    let is_custom = provider == termoak_ai::CUSTOM_PROVIDER;
+    let key = match req.key.as_deref() {
+        Some(k) if is_custom && k.trim().is_empty() => Some(String::new()),
+        Some(k) => Some(clean_key(k)?),
+        None => None,
+    };
     let model = clean_model(req.model.as_deref())?;
+    let base_url = clean_base_url(&st, &provider, req.base_url.as_deref())?;
+    let existing = st.store.user_ai_key_secret(u.id(), &provider).await?;
+    if is_custom && base_url.is_none() && existing.as_ref().and_then(|e| e.base_url.as_ref()).is_none() {
+        return Err(ApiError::bad_request(
+            "the custom provider requires a base_url (e.g. https://api.example.com/v1)",
+        ));
+    }
     let saved = match &key {
         Some(key) => {
+            let effective_url = base_url
+                .as_deref()
+                .or_else(|| existing.as_ref().and_then(|e| e.base_url.as_deref()));
             st.store
-                .set_user_ai_key(u.id(), &provider, key, model.as_deref())
+                .set_user_ai_key_with_url(u.id(), &provider, key, model.as_deref(), effective_url)
                 .await?
         }
-        // Without a key, only the model of the saved one changes.
+        None if is_custom && existing.is_none() => {
+            // Keyless custom endpoint (e.g. self-hosted Ollama / vLLM): store with empty key.
+            st.store
+                .set_user_ai_key_with_url(u.id(), &provider, "", model.as_deref(), base_url.as_deref())
+                .await?
+        }
+        // Without a key, only the model (and optional base_url) of the saved entry changes.
         None => st
             .store
-            .set_user_ai_key_model(u.id(), &provider, model.as_deref())
+            .set_user_ai_key_options(
+                u.id(),
+                &provider,
+                model.as_deref(),
+                base_url.as_deref().map(Some),
+            )
             .await?
             .ok_or_else(|| {
                 ApiError::not_found(format!(
@@ -281,7 +356,7 @@ async fn set_key(
             &u.actor(),
             "ai.key.set",
             Some(provider.clone()),
-            json!({"model": model, "key_changed": key.is_some()}),
+            json!({"model": model, "key_changed": key.is_some(), "has_base_url": saved.base_url.is_some()}),
         )
         .await?;
     Ok(Json(key_view(&st, saved)))
@@ -302,29 +377,42 @@ async fn delete_key(
     Ok(Json(json!({"ok": true, "deleted": deleted})))
 }
 
-async fn test_key(
-    State(st): State<AppState>,
-    u: AuthUser,
-    Path(provider): Path<String>,
+async fn resolve_key_for_check(
+    st: &AppState,
+    u: &AuthUser,
+    provider: &str,
     body: axum::body::Bytes,
-) -> ApiResult<Json<AiKeyTestResult>> {
-    check_provider(&st, &provider)?;
+) -> ApiResult<(String, Option<String>)> {
+    check_provider(st, provider)?;
+    let is_custom = provider == termoak_ai::CUSTOM_PROVIDER;
     let req: TestAiKey = if body.iter().all(u8::is_ascii_whitespace) {
         TestAiKey::default()
     } else {
         serde_json::from_slice(&body)
             .map_err(|e| ApiError::bad_request(format!("invalid body: {e}")))?
     };
+    let saved = st.store.user_ai_key_secret(u.id(), provider).await?;
+    let base_url = match clean_base_url(st, provider, req.base_url.as_deref())? {
+        Some(u) => Some(u),
+        None => saved.as_ref().and_then(|s| s.base_url.clone()),
+    };
+    if is_custom && base_url.is_none() {
+        return Err(ApiError::bad_request(
+            "the custom provider requires a base_url",
+        ));
+    }
     let key = match req.key.as_deref() {
+        Some(k) if is_custom && k.trim().is_empty() => String::new(),
         Some(k) => clean_key(k)?,
-        None => st
-            .store
-            .user_ai_key_secret(u.id(), &provider)
-            .await?
-            .map(|s| s.key.to_string())
-            .ok_or_else(|| {
-                ApiError::not_found(format!("you have no API key for \"{provider}\""))
-            })?,
+        None => match saved {
+            Some(s) => s.key.to_string(),
+            None if is_custom => String::new(),
+            None => {
+                return Err(ApiError::not_found(format!(
+                    "you have no API key for \"{provider}\""
+                )));
+            }
+        },
     };
     if !st.ai_key_limiter.allow(&u.id().to_string()) {
         return Err(ApiError::new(
@@ -333,21 +421,51 @@ async fn test_key(
             "too many key checks; wait a minute",
         ));
     }
-    Ok(Json(match st.ai.check_own_key(&provider, &key).await {
-        Ok(()) => AiKeyTestResult {
-            ok: true,
-            error: None,
-            status: None,
-        },
-        Err(e) => AiKeyTestResult {
-            status: match &e {
-                termoak_ai::AiError::Http { status, .. } => Some(*status),
-                _ => None,
+    Ok((key, base_url))
+}
+
+async fn test_key(
+    State(st): State<AppState>,
+    u: AuthUser,
+    Path(provider): Path<String>,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<AiKeyTestResult>> {
+    let (key, base_url) = resolve_key_for_check(&st, &u, &provider, body).await?;
+    Ok(Json(
+        match st
+            .ai
+            .check_own_key_with_url(&provider, &key, base_url.as_deref())
+            .await
+        {
+            Ok(()) => AiKeyTestResult {
+                ok: true,
+                error: None,
+                status: None,
             },
-            ok: false,
-            error: Some(e.to_string()),
+            Err(e) => AiKeyTestResult {
+                status: match &e {
+                    termoak_ai::AiError::Http { status, .. } => Some(*status),
+                    _ => None,
+                },
+                ok: false,
+                error: Some(e.to_string()),
+            },
         },
-    }))
+    ))
+}
+
+async fn discover_key_models(
+    State(st): State<AppState>,
+    u: AuthUser,
+    Path(provider): Path<String>,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<Value>> {
+    let (key, base_url) = resolve_key_for_check(&st, &u, &provider, body).await?;
+    let models = st
+        .ai
+        .discover_own_key_models(&provider, &key, base_url.as_deref())
+        .await?;
+    Ok(Json(json!({ "models": models })))
 }
 
 async fn access(State(st): State<AppState>, u: AuthUser) -> ApiResult<Json<AiAccess>> {
@@ -413,6 +531,14 @@ async fn remove(
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct TaskMessage {
     pub text: String,
+    /// Optional provider (`key` or `key::model`; `""` resets to default) to
+    /// switch to for this message and the rest of the conversation.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Optional reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`;
+    /// `""` resets to default).
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 async fn message(
@@ -421,7 +547,17 @@ async fn message(
     Path(id): Path<Id>,
     Json(req): Json<TaskMessage>,
 ) -> ApiResult<Json<TaskView>> {
-    Ok(Json(st.ai.send_message(u.id(), id, &req.text).await?))
+    Ok(Json(
+        st.ai
+            .send_message_with_options(
+                u.id(),
+                id,
+                &req.text,
+                req.provider.as_deref(),
+                req.effort.as_deref(),
+            )
+            .await?,
+    ))
 }
 
 async fn cancel(
