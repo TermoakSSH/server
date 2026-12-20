@@ -1,9 +1,11 @@
 //! API routes.
 
 pub mod ai;
+pub mod cloud;
 pub mod entities;
 pub mod events;
 pub mod networks;
+pub mod ops;
 pub mod security;
 pub mod sessions;
 pub mod sftp;
@@ -52,6 +54,8 @@ pub fn router(state: AppState) -> Router {
         .merge(entities::routes())
         .merge(sessions::routes())
         .merge(ai::routes())
+        .merge(ops::routes())
+        .merge(cloud::routes())
         .merge(events::routes())
         .merge(teams::routes())
         .merge(vaults::routes())
