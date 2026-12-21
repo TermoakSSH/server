@@ -8,8 +8,9 @@ use serde::Deserialize;
 use serde_json::json;
 use termoak_core::Id;
 use termoak_ssh::{
-    ContainerAction, HostMetrics, OpsActionResult, OpsLogOutput, OpsSnapshot, ServiceAction,
-    collect_metrics, docker_action, docker_logs, list_ops, systemd_action, systemd_logs, tail_file,
+    ContainerAction, CronSummary, FirewallSummary, HostMetrics, OpsActionResult, OpsLogOutput,
+    OpsSnapshot, PortsSummary, ServiceAction, collect_metrics, docker_action, docker_logs,
+    list_cron, list_firewall, list_ops, list_ports, systemd_action, systemd_logs, tail_file,
     valid_container_id, valid_unit_name,
 };
 
@@ -21,6 +22,9 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/hosts/{id}/metrics", get(metrics))
         .route("/api/v1/hosts/{id}/ops", get(ops))
+        .route("/api/v1/hosts/{id}/ops/ports", get(ops_ports))
+        .route("/api/v1/hosts/{id}/ops/firewall", get(ops_firewall))
+        .route("/api/v1/hosts/{id}/ops/cron", get(ops_cron))
         .route(
             "/api/v1/hosts/{id}/ops/docker/{container}/{action}",
             post(run_docker_action),
@@ -70,9 +74,54 @@ async fn ops(
     }
 }
 
+async fn ops_ports(
+    State(st): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Id>,
+) -> ApiResult<Json<PortsSummary>> {
+    let conn = st.pool.get(u.id(), id).await?;
+    match list_ports(&conn).await {
+        Ok(s) => Ok(Json(s)),
+        Err(e) => {
+            st.pool.invalidate(u.id(), id).await;
+            Err(e.into())
+        }
+    }
+}
+
+async fn ops_firewall(
+    State(st): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Id>,
+) -> ApiResult<Json<FirewallSummary>> {
+    let conn = st.pool.get(u.id(), id).await?;
+    match list_firewall(&conn).await {
+        Ok(s) => Ok(Json(s)),
+        Err(e) => {
+            st.pool.invalidate(u.id(), id).await;
+            Err(e.into())
+        }
+    }
+}
+
+async fn ops_cron(
+    State(st): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Id>,
+) -> ApiResult<Json<CronSummary>> {
+    let conn = st.pool.get(u.id(), id).await?;
+    match list_cron(&conn).await {
+        Ok(s) => Ok(Json(s)),
+        Err(e) => {
+            st.pool.invalidate(u.id(), id).await;
+            Err(e.into())
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct TailQuery {
-    #[serde(default = "default_tail")]
+    #[serde(default = "default_tail", alias = "lines")]
     tail: u32,
 }
 
@@ -152,7 +201,7 @@ async fn get_docker_logs(
 
 #[derive(Debug, Default, Deserialize)]
 struct ServiceActionBody {
-    #[serde(default)]
+    #[serde(default, alias = "use_sudo")]
     sudo: bool,
 }
 
