@@ -3882,7 +3882,7 @@ dependencies = [
 
 [[package]]
 name = "termoak-server"
-version = "0.8.0-next.7"
+version = "0.8.0-next.8"
 dependencies = [
  "anyhow",
  "async-trait",

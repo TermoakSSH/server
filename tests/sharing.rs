@@ -967,6 +967,52 @@ impl Proxy {
     }
 }
 
+/// Guests that come in at the very moment the terminal closes are told it
+/// ended (or are not let in): nobody is left watching a dead terminal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn guests_arriving_as_it_closes_see_the_end() {
+    let srv = Srv::start(|_, _| {}).await;
+    let (ana, _) = srv.user("ana@t.test", "Ana").await;
+    for round in 0..30u64 {
+        let (rid, mut host) = srv.relay(&ana, "Closing").await;
+        let guests = (0..8u64).map(|n| {
+            let url = format!(
+                "{}{}",
+                srv.base.replace("http://", "ws://"),
+                session_ws(&rid)
+            );
+            let mut req = url.into_client_request().unwrap();
+            req.headers_mut()
+                .insert("authorization", format!("Bearer {ana}").parse().unwrap());
+            async move {
+                tokio::time::sleep(Duration::from_micros(n * 400)).await;
+                let mut ws = match tokio_tungstenite::connect_async(req).await {
+                    Ok((ws, _)) => ws,
+                    // Too late: there is no session any more.
+                    Err(tokio_tungstenite::tungstenite::Error::Http(r)) => {
+                        assert_eq!(r.status().as_u16(), 404);
+                        return;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                let end = tokio::time::timeout(Duration::from_secs(5), async {
+                    while let Some(Ok(msg)) = ws.next().await {
+                        if matches!(msg, WsMsg::Close(_)) {
+                            break;
+                        }
+                    }
+                });
+                assert!(end.await.is_ok(), "round {round}, guest {n}: no end");
+            }
+        });
+        let close = async {
+            tokio::time::sleep(Duration::from_micros(round * 200)).await;
+            send(&mut host, json!({"type": "close_session"})).await;
+        };
+        tokio::join!(futures::future::join_all(guests), close);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relay_host_with_the_client_library() {
     use termoak_client::relay::{LocalTerm, RelayEvent, RelayShare};

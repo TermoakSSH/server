@@ -445,8 +445,13 @@ impl LiveSession {
         self.state.borrow().clone()
     }
 
+    /// Follows the state, starting with the current one: the first
+    /// `changed()` returns at once, so whoever subscribes just after the
+    /// session closed learns it too.
     pub fn watch_state(&self) -> watch::Receiver<SessionState> {
-        self.state.subscribe()
+        let mut rx = self.state.subscribe();
+        rx.mark_changed();
+        rx
     }
 
     fn set_state(&self, s: SessionState) {
