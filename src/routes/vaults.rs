@@ -37,7 +37,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 /// `absent` → `None`, `null` → `Some(None)`, value → `Some(Some(v))`.
-fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,

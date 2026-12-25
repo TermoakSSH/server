@@ -272,6 +272,15 @@ Sync, AI, push notifications and updates:
 | `ai_budget_exceeded` | 403 | This month's AI credit for the server's providers is spent (your own API keys keep working) |
 | `unknown_provider` | 400 | The provider does not exist or does not accept your own API key. Extra field: `provider` |
 | `ai_error` | 502 | The AI provider failed |
+| `cloud_disabled` | 404 | This server has no cloud integrations |
+| `cloud_unauthorized` | 400 | The provider refused the token |
+| `cloud_unreachable` | 400 | The provider did not answer, or not as expected |
+| `cloud_tls_untrusted` | 400 | The certificate of the Proxmox server is not trusted. Extra field: `fingerprint` (its SHA-256) |
+| `cloud_sync_failed` | 400 | The provider answered with another error |
+| `sync_running` | 409 | That integration is being synced now |
+| `invalid_network` | 400 | The private network is of another vault, or the provider does not use one |
+| `invalid_url` | 400 | The URL of the Proxmox server is not acceptable (private addresses need a private network or `[cloud] allowed_endpoints`) |
+| `invalid_action` / `invalid_id` | 400 | Unknown action / malformed container or unit name |
 | `push_disabled` | 400 | The server has no push notifications configured (or not for this device's platform) |
 | `push_endpoint_not_allowed` | 400 | The Web Push endpoint is not `https://` on a public address (and not in `[push.webpush] allowed_endpoints`) |
 | `push_not_registered` | 400 | This device has no push notifications enabled |
@@ -1034,6 +1043,71 @@ All routes live under `/hosts/{id}/sftp/`:
 | POST | `delete` | `{path, recursive?}` |
 | POST | `chmod` | `{path, mode}` |
 
+## Operations of a host (0.8)
+
+What a host is doing and the usual actions on it, over the same SSH
+connections as SFTP: nothing is installed on the host. A server that has them
+says `features.ops: true` in `GET /info`. They need the *Use* permission on
+the host, are not available for Telnet hosts, and in end-to-end encrypted
+vaults they answer the same errors as SFTP.
+
+| Method | Route (`/hosts/{id}/…`) | Description |
+|---|---|---|
+| GET | `metrics` | CPU, memory, disks, network and uptime |
+| GET | `ops` | `{docker, systemd, ports, firewall, cron}`, all at once |
+| GET | `ops/ports`, `ops/firewall`, `ops/cron` | One part alone |
+| POST | `ops/docker/{container}/{action}` | `start`, `stop`, `restart`, `pause` or `unpause` |
+| GET | `ops/docker/{container}/logs` | `?tail=` lines (150 by default) |
+| POST | `ops/systemd/{unit}/{action}` | `start`, `stop`, `restart` or `reload`. Body (optional): `{sudo?}` |
+| GET | `ops/systemd/{unit}/logs` | `?tail=` lines of its journal |
+| GET | `logs/tail` | `?path=&lines=` (200 by default), and `&from=` to follow the file |
+
+- Every part has `available` and, when it could not be read, `error`: a host
+  without Docker is `available: false`; one whose user may not use it has an
+  `error`. `docker.sudo` tells that it was read with `sudo -n`, which the
+  actions use too. `firewall.needs_root` tells that its rules can only be read
+  by root: it is not a host without a firewall.
+- Actions answer `200` with `{ok, exit_code, stdout, stderr, timed_out}`. With
+  `ok: false`, `stderr` says why. `timed_out: true` means there was no answer
+  in 100 seconds: the action may still finish, so read the state again.
+- Logs answer `{target, lines, error?}`. `logs/tail` also has `next_offset`:
+  send it as `from` to get only what was written since. `reset: true` means
+  the file was rotated or cut and `lines` starts again.
+- The actions and the files read are in the vault's audit: `host.ops.docker`,
+  `host.ops.systemd` and `host.ops.tail` (once per file followed).
+
+## Cloud integrations (0.8)
+
+The servers of a Hetzner Cloud, DigitalOcean or Vultr account, or of a Proxmox
+VE cluster, as hosts of a vault. `features.cloud: true` in `GET /info`.
+
+| Method | Route (`/cloud/integrations…`) | Description |
+|---|---|---|
+| GET | — | `{providers, integrations}`: yours. Never the tokens: `hint` is their last 4 characters |
+| POST | — | `{provider, name, token, vault_id?, endpoint?, default_user?, tag_prefix?, network_id?, tls_fingerprint?, auto_sync_minutes?}`. Editor in the vault (default: your personal one) |
+| PATCH | `/{id}` | The same fields except `provider` and `vault_id`; those left out do not change. An empty text clears an optional one and `network_id: null` removes the network |
+| DELETE | `/{id}` | Deletes it and its token; the hosts stay |
+| POST | `/{id}/sync` | Syncs now → `{discovered, created, updated, ignored, skipped, missing, hosts}` |
+| GET | `/{id}/hosts` | `[{external_id, host_id, label, address, missing_since}]` |
+
+- A sync respects what people do: a field of a host is updated only while it
+  has the value of the last sync, so a name, an address or a tag changed by
+  hand stays. A host deleted from the vault does not come back (`ignored`).
+  A server that the provider no longer lists is reported in `missing`; its
+  host is never deleted.
+- `skipped`: servers without a host, with `reason` `no_address` (off, or a
+  Proxmox VM without the guest agent) or `invalid`.
+- `auto_sync_minutes`: 0 (off) or 15 to 10080. Automatic syncs run with the
+  owner's access: they stop if the owner can no longer edit the vault. The
+  result is in `last_sync_at`, `last_count` and `last_error`.
+- Proxmox: `endpoint` is `https://host:8006` and `token`, an API token
+  (`user@realm!name=secret`; the *PVEAuditor* role is enough). `network_id`, a
+  private network of the same vault, reaches a cluster that is not on the
+  Internet; its new hosts use that network too. A self-signed certificate
+  answers `cloud_tls_untrusted` with its SHA-256 in `fingerprint`: once
+  checked, send it as `tls_fingerprint`.
+- Audited in the vault as `cloud.integration.*`.
+
 ## Server sessions
 
 | Method | Route | Description |
@@ -1150,7 +1224,8 @@ library writes them straight to disk with progress.
 | POST | `/ai/tasks` | `{prompt, title?, mode?, provider?, host_ids?, session_id?, effort?, group_id?, tag?, fan_out?, plan_first?}` (see [Multi-host tasks](#multi-host-tasks-plans-and-runbooks)) |
 | GET | `/ai/tasks/{id}` | The task and its messages, `pending_approvals` (each with its `preview`), `steps` and, for a multi-host task, `hosts` |
 | DELETE | `/ai/tasks/{id}` | Deletes the task |
-| POST | `/ai/tasks/{id}/messages` | `{text}`. Continues the conversation |
+| POST | `/ai/tasks/{id}/messages` | `{text, provider?, effort?}`. Continues the conversation. `provider` (`key` or `key::model`) and `effort` (`low` to `max`) switch the model from this message on (0.8); `""` goes back to the default one, and left out they do not change |
+| POST | `/ai/tasks/{id}/retry` | `{provider?, effort?}`. Answers the last message again, as above (0.8) |
 | POST | `/ai/tasks/{id}/cancel` | Cancels the task |
 | POST | `/ai/tasks/{id}/mode` | `{mode: read_only\|ask\|confirm\|auto}` (also while the task is stopped: it applies to the next messages) |
 | GET | `/ai/tasks/{id}/events` | `?after=<seq>`. Stored events, to catch up |
@@ -1162,9 +1237,10 @@ library writes them straight to disk with progress.
 | POST | `/ai/explain` | `{text, question?, context?, provider?}` → explanation of an output or an error |
 | POST | `/mcp` | MCP server (JSON-RPC 2.0, HTTP transport). See [AI.md](https://github.com/TermoakSSH/core/blob/main/docs/AI.md) |
 | GET | `/me/ai/keys` | Your own API keys: `[{provider, label, model, hint, created_at, updated_at}]`. Never the keys: `hint` is their last 4 characters |
-| PUT | `/me/ai/keys/{provider}` | `{key?, model?}` → the saved key (same shape as above). With `key`, replaces the one you had. Without it, only changes the model of the saved key (`model` absent or `null` = the provider's default); `404` if you have none |
+| PUT | `/me/ai/keys/{provider}` | `{key?, model?, base_url?}` → the saved key (same shape as above). With `key`, replaces the one you had. Without it, only changes the model of the saved key (`model` absent or `null` = the provider's default); `404` if you have none |
 | DELETE | `/me/ai/keys/{provider}` | → `{ok: true, deleted}` |
-| POST | `/me/ai/keys/{provider}/test` | `{key?}` (optional body) → `{ok, error, status}`. Checks the key in the body, or the saved one, with a call to the provider that spends nothing. At most 10 per minute (`429`, `too_many_attempts`) |
+| POST | `/me/ai/keys/{provider}/test` | `{key?, base_url?}` (optional body) → `{ok, error, status}`. Checks the key in the body, or the saved one, with a call to the provider that spends nothing. At most 10 per minute (`429`, `too_many_attempts`) |
+| POST | `/me/ai/keys/{provider}/models` | `{key?, base_url?}` (optional body) → `{models}`: what the key in the body, or the saved one, can use (0.8) |
 | GET | `/me/ai/access` | `{own_keys, server_ai, credit_usd, spent_usd, remaining_usd, providers}`. See below |
 
 ### Approvals
@@ -1230,8 +1306,9 @@ Who pays for the AI depends on the plan:
 - With your **own API key** for a provider, that provider uses it instead
   of the server's key, with the model you chose (or the provider's
   default). It never uses the plan's credit. Providers that accept your key:
-  `claude` (Anthropic), `gpt` (OpenAI), `openrouter` and `opencode-api`
-  (OpenCode Go). The CLI-based ones (`codex`, `opencode`) and `local` are
+  `claude` (Anthropic), `gpt` (OpenAI), `openrouter`, `opencode-api`
+  (OpenCode Go) and, since 0.8, `gemini`, `deepseek`, `mistral`, `groq`,
+  `xai` and `custom`. The CLI-based ones (`codex`, `opencode`) and `local` are
   server-only.
 - The **server's providers** (its API keys, the Codex subscription...) are
   only used when your plan has `server_ai`, within its monthly credit.
@@ -1250,6 +1327,11 @@ Keys are stored encrypted with the server's master key and are never
 returned. `unknown_provider` (400) means the provider does not accept your
 key. The key must be 1 to 512 printable characters without spaces; the
 model, at most 128.
+
+`custom` (0.8) is any OpenAI-compatible endpoint: `base_url` is required and
+the key, optional. The URL must be `https://` on a public address, unless the
+server allows it in `[ai] allowed_custom_urls` (e.g. an Ollama next to it).
+Clients show a provider that this list does not have by its `label`.
 
 `GET /me/ai/access` explains your situation:
 

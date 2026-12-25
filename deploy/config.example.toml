@@ -48,6 +48,13 @@ max_relays_per_user = 16
 relay_idle_minutes = 30
 dial_timeout_secs = 20
 
+# Servers of cloud accounts (Hetzner Cloud, DigitalOcean, Vultr, Proxmox VE)
+# synced into vaults. Proxmox clusters on private addresses need a private
+# network of the vault or a URL prefix here.
+[cloud]
+enabled = true
+# allowed_endpoints = ["https://192.168.1.10:8006"]
+
 [ai]
 # Default provider and fallbacks (provider::model format).
 default = "codex"
@@ -70,13 +77,17 @@ max_fan_out_hosts = 50
 # Hide secrets (passwords, tokens, private keys...) in command output and
 # terminal context before they are sent to the AI provider.
 redact_secrets = true
+# Users' own OpenAI-compatible endpoints (`custom` provider) must be public
+# https:// addresses, unless they start with one of these prefixes. Whoever
+# has an account can reach them.
+# allowed_custom_urls = ["http://127.0.0.1:11434/"]
 
 # The built-in providers (claude, gpt, codex, codex-api, opencode-api,
 # openrouter, opencode, local) are configured with environment variables:
 #   ANTHROPIC_API_KEY, OPENAI_API_KEY, CODEX_HOME, OPENCODE_GO_KEY,
 #   OPENROUTER_API_KEY, LOCAL_AI_BASE_URL...
-# Users can add their own API keys for claude, gpt, openrouter and
-# opencode-api (Settings → AI): theirs replaces the server's key and does not
+# Users can add their own API keys for claude, gpt, gemini, deepseek, mistral,
+# groq, xai, openrouter and opencode-api, or a custom endpoint (Settings → AI): theirs replaces the server's key and does not
 # use their plan's AI credit.
 # The server's providers take from the plan's credit their real cost or, on
 # a subscription or without a price, their tokens at the model's price (e.g.

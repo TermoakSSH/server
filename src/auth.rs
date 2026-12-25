@@ -564,6 +564,33 @@ async fn info(State(st): State<AppState>) -> ApiResult<Json<Value>> {
                 "retention": true,
                 "sinks": ["webhook", "syslog"],
             },
+            // 0.8: live monitor and operations of a host (`/hosts/{id}/metrics`,
+            // `/hosts/{id}/ops*`, `/hosts/{id}/logs/tail`). Older servers do
+            // not have the key: apps hide them.
+            "ops": {
+                "metrics": true,
+                "docker": true,
+                "systemd": true,
+                "ports": true,
+                "firewall": true,
+                "cron": true,
+                "tail_from": true,
+            },
+            // 0.8: cloud accounts synced into a vault (`/cloud/integrations`),
+            // or `null` when the administrator turned them off.
+            "cloud": st.config.cloud.enabled.then(|| json!({
+                "providers": termoak_core::store::CLOUD_PROVIDERS,
+                "auto_sync": true,
+                "networks": st.netd.as_ref().is_some_and(|n| n.is_healthy()),
+            })),
+            // 0.8: other AI for a message or a retry of a task, profiles and
+            // OpenAI-compatible endpoints of the user.
+            "ai_v2": {
+                "retry": true,
+                "message_provider": true,
+                "profiles": true,
+                "custom_endpoint": true,
+            },
         },
         "support_email": st.config.web.support_email,
         "terms_url": st.config.web.terms_url,

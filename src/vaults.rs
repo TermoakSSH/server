@@ -10,7 +10,7 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use termoak_core::model::VaultRole;
+use termoak_core::model::{Host, VaultRole};
 use termoak_core::store::VaultAccess;
 use termoak_core::{Id, Store};
 use tokio::sync::broadcast;
@@ -58,6 +58,29 @@ impl FromRequestParts<AppState> for AccessCtx {
         }
         Ok(AccessCtx { user, access })
     }
+}
+
+/// Notes something done on a host in the audit of its vault (and team).
+pub async fn audit_host(
+    st: &AppState,
+    u: &AuthUser,
+    host: Id,
+    action: &str,
+    detail: Value,
+) -> Result<(), ApiError> {
+    let access = st.store.vault_access(u.id()).await?;
+    let vault = st.store.vault_of::<Host>(&access, host).await?;
+    st.store
+        .audit_vault(
+            u.id(),
+            &u.actor(),
+            action,
+            Some(host.to_string()),
+            detail,
+            vault,
+        )
+        .await?;
+    Ok(())
 }
 
 /// Changes are announced at most every this often per vault.

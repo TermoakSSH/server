@@ -1288,6 +1288,7 @@ fn endpoints() -> Vec<Ep> {
     ];
     v.extend(security_endpoints());
     v.extend(phase5a_endpoints());
+    v.extend(operations_endpoints());
     for (name, schema) in [
         ("hosts", "Host"),
         ("groups", "Group"),
@@ -1393,6 +1394,168 @@ fn schema_for(body: Body) -> Option<RefOr<Schema>> {
                 .into(),
         ),
     }
+}
+
+/// 0.8: monitoring and operations of a host, cloud integrations and the new
+/// AI endpoints.
+fn operations_endpoints() -> Vec<Ep> {
+    use Body::*;
+    use HttpMethod::*;
+    vec![
+        ep(
+            Get,
+            "/api/v1/hosts/{id}/metrics",
+            "operations",
+            "CPU, memory, disks, network and uptime of a host, read over SSH",
+            None,
+            Object,
+        ),
+        ep(
+            Get,
+            "/api/v1/hosts/{id}/ops",
+            "operations",
+            "Containers, systemd services, listening ports, firewall and scheduled jobs of a host",
+            None,
+            Object,
+        ),
+        ep(
+            Get,
+            "/api/v1/hosts/{id}/ops/ports",
+            "operations",
+            "Listening ports",
+            None,
+            Object,
+        ),
+        ep(
+            Get,
+            "/api/v1/hosts/{id}/ops/firewall",
+            "operations",
+            "Firewall and its rules (`needs_root`: the user of the host cannot read them)",
+            None,
+            Object,
+        ),
+        ep(
+            Get,
+            "/api/v1/hosts/{id}/ops/cron",
+            "operations",
+            "Scheduled jobs: crontabs and systemd timers",
+            None,
+            Object,
+        ),
+        ep(
+            Post,
+            "/api/v1/hosts/{id}/ops/docker/{container}/{action}",
+            "operations",
+            "`start`, `stop`, `restart`, `pause` or `unpause` a Docker / Podman container",
+            None,
+            Object,
+        ),
+        Ep {
+            query: &["tail"],
+            ..ep(
+                Get,
+                "/api/v1/hosts/{id}/ops/docker/{container}/logs",
+                "operations",
+                "Last lines of a container",
+                None,
+                Object,
+            )
+        },
+        ep(
+            Post,
+            "/api/v1/hosts/{id}/ops/systemd/{unit}/{action}",
+            "operations",
+            "`start`, `stop`, `restart` or `reload` a systemd unit (`{\"sudo\": true}`: with sudo)",
+            Object,
+            Object,
+        ),
+        Ep {
+            query: &["tail"],
+            ..ep(
+                Get,
+                "/api/v1/hosts/{id}/ops/systemd/{unit}/logs",
+                "operations",
+                "Last lines of the journal of a unit",
+                None,
+                Object,
+            )
+        },
+        Ep {
+            query: &["path", "lines", "from"],
+            ..ep(
+                Get,
+                "/api/v1/hosts/{id}/logs/tail",
+                "operations",
+                "Last lines of a file, or what was written since `from` (`next_offset` of the previous answer)",
+                None,
+                Object,
+            )
+        },
+        ep(
+            Get,
+            "/api/v1/cloud/integrations",
+            "cloud",
+            "Your cloud integrations and the providers there are: {\"providers\", \"integrations\"}",
+            None,
+            Object,
+        ),
+        ep(
+            Post,
+            "/api/v1/cloud/integrations",
+            "cloud",
+            "Add an account of a cloud provider or a Proxmox VE cluster",
+            Ref("CreateIntegration"),
+            Ref("CloudIntegration"),
+        ),
+        ep(
+            Patch,
+            "/api/v1/cloud/integrations/{id}",
+            "cloud",
+            "Change an integration (the fields left out keep their value)",
+            Ref("UpdateIntegration"),
+            Ref("CloudIntegration"),
+        ),
+        ep(
+            Delete,
+            "/api/v1/cloud/integrations/{id}",
+            "cloud",
+            "Delete an integration and its token; its hosts stay",
+            None,
+            Object,
+        ),
+        ep(
+            Post,
+            "/api/v1/cloud/integrations/{id}/sync",
+            "cloud",
+            "Sync its servers into the vault now",
+            None,
+            Ref("SyncReport"),
+        ),
+        ep(
+            Get,
+            "/api/v1/cloud/integrations/{id}/hosts",
+            "cloud",
+            "Its servers, the host of each one and since when a server is missing",
+            None,
+            List("CloudServer"),
+        ),
+        ep(
+            Post,
+            "/api/v1/ai/tasks/{id}/retry",
+            "ai",
+            "Answer the last message again, with another model or effort if given",
+            Ref("RetryTask"),
+            Ref("TaskView"),
+        ),
+        ep(
+            Post,
+            "/api/v1/me/ai/keys/{provider}/models",
+            "ai",
+            "Models a key can use (the one in the body, or the saved one): {\"models\": [...]}",
+            Ref("TestAiKey"),
+            Object,
+        ),
+    ]
 }
 
 /// End-to-end encrypted vaults, SSO and the extended audit (0.7 phase 5a,
@@ -2361,6 +2524,16 @@ pub fn document() -> OpenApi {
         .schema_from::<crate::audit::CreateSink>()
         .schema_from::<crate::audit::CreatedSink>()
         .schema_from::<crate::audit::UpdateSink>()
+        // 0.8: cloud integrations and AI.
+        .schema_from::<termoak_core::store::CloudIntegration>()
+        .schema_from::<crate::routes::cloud::CreateIntegration>()
+        .schema_from::<crate::routes::cloud::UpdateIntegration>()
+        .schema_from::<crate::routes::cloud::CloudServer>()
+        .schema_from::<crate::cloud::SyncReport>()
+        .schema_from::<crate::cloud::DiscoveredHost>()
+        .schema_from::<crate::cloud::SkippedServer>()
+        .schema_from::<crate::cloud::MissingServer>()
+        .schema_from::<crate::routes::ai::RetryTask>()
         .build();
 
     let tags = [
@@ -2385,6 +2558,14 @@ pub fn document() -> OpenApi {
         ("sync", "Sync between devices"),
         ("sessions", "Persistent and shared terminals"),
         ("sftp", "Files over SFTP through the server"),
+        (
+            "operations",
+            "Monitoring, containers, services, ports, firewall, jobs and logs of a host",
+        ),
+        (
+            "cloud",
+            "Servers of Hetzner Cloud, DigitalOcean, Vultr and Proxmox VE synced into a vault",
+        ),
         ("ai", "AI engine: tasks, approvals, assistant, MCP"),
         ("events", "Real-time events"),
         (
@@ -2504,5 +2685,13 @@ mod tests {
         assert!(schemas["SyncRecord"]["properties"]["sealed"].is_object());
         assert!(schemas["Vault"]["properties"]["e2ee"].is_object());
         assert!(schemas["OpenSession"]["properties"]["unlock"].is_object());
+        // Operations, cloud integrations and AI (0.8).
+        assert!(json["paths"]["/api/v1/hosts/{id}/ops"]["get"].is_object());
+        assert!(json["paths"]["/api/v1/hosts/{id}/logs/tail"]["get"].is_object());
+        assert!(json["paths"]["/api/v1/cloud/integrations/{id}"]["patch"].is_object());
+        assert!(json["paths"]["/api/v1/ai/tasks/{id}/retry"]["post"].is_object());
+        assert!(schemas["SyncReport"]["properties"]["missing"].is_object());
+        let cloud = &schemas["CloudIntegration"]["properties"];
+        assert!(cloud["network_id"].is_object() && cloud["token"].is_null());
     }
 }

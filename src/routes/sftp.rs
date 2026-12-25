@@ -17,6 +17,7 @@ use utoipa::ToSchema;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
+use crate::vaults::audit_host;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -112,15 +113,7 @@ async fn download(
         }
         sftp.close().await;
     });
-    st.store
-        .audit(
-            u.id(),
-            &u.actor(),
-            "sftp.download",
-            Some(id.to_string()),
-            json!({"path": q.path}),
-        )
-        .await?;
+    audit_host(&st, &u, id, "sftp.download", json!({"path": q.path})).await?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_string()),
@@ -152,15 +145,14 @@ async fn upload(
     let r = sftp.upload(reader, &q.path, None).await;
     sftp.close().await;
     let bytes = r?;
-    st.store
-        .audit(
-            u.id(),
-            &u.actor(),
-            "sftp.upload",
-            Some(id.to_string()),
-            json!({"path": q.path, "bytes": bytes}),
-        )
-        .await?;
+    audit_host(
+        &st,
+        &u,
+        id,
+        "sftp.upload",
+        json!({"path": q.path, "bytes": bytes}),
+    )
+    .await?;
     Ok(Json(json!({"ok": true, "bytes": bytes})))
 }
 
@@ -207,15 +199,14 @@ async fn rename(
     let r = sftp.rename(&req.from, &req.to).await;
     sftp.close().await;
     r?;
-    st.store
-        .audit(
-            u.id(),
-            &u.actor(),
-            "sftp.rename",
-            Some(id.to_string()),
-            json!({"from": req.from, "to": req.to}),
-        )
-        .await?;
+    audit_host(
+        &st,
+        &u,
+        id,
+        "sftp.rename",
+        json!({"from": req.from, "to": req.to}),
+    )
+    .await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -249,15 +240,14 @@ async fn remove(
     .await;
     sftp.close().await;
     r?;
-    st.store
-        .audit(
-            u.id(),
-            &u.actor(),
-            "sftp.delete",
-            Some(id.to_string()),
-            json!({"path": req.path, "recursive": req.recursive}),
-        )
-        .await?;
+    audit_host(
+        &st,
+        &u,
+        id,
+        "sftp.delete",
+        json!({"path": req.path, "recursive": req.recursive}),
+    )
+    .await?;
     Ok(Json(json!({"ok": true})))
 }
 

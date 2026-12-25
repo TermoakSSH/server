@@ -509,6 +509,31 @@ End-to-end encrypted vaults need nothing on the server: the keys never
 reach it. Back up as usual; the server cannot recover an E2EE vault whose
 members lost their devices and recovery keys.
 
+## Cloud integrations and AI endpoints (0.8)
+
+Users can sync the servers of their cloud accounts into a vault. The server
+calls the providers' public APIs; it connects to a Proxmox VE cluster only on
+a public `https://` address, through a private network of the vault, or if its
+URL starts with a prefix of `allowed_endpoints`:
+
+```toml
+[cloud]
+enabled = true
+# allowed_endpoints = ["https://192.168.1.10:8006"]
+```
+
+The same goes for the OpenAI-compatible endpoints that users add with the
+`custom` AI provider: public `https://` addresses only, unless you allow them.
+On a server for yourself, to use the Ollama that runs next to it:
+
+```toml
+[ai]
+allowed_custom_urls = ["http://127.0.0.1:11434/"]
+```
+
+Whoever has an account can reach what you allow here: do not add addresses on
+a server with open registration.
+
 ## Environment variables
 
 | Variable | Use |

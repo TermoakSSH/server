@@ -553,6 +553,29 @@ impl Default for SsoSection {
     }
 }
 
+/// Cloud accounts and Proxmox clusters synced into vaults (0.8).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CloudSection {
+    pub enabled: bool,
+    /// Proxmox clusters on private addresses are refused unless their URL
+    /// starts with one of these prefixes (`"https://192.168.1.10:8006"`) or
+    /// they are reached through a private network of the vault.
+    pub allowed_endpoints: Vec<String>,
+    /// Other API base URLs by provider (tests).
+    pub api_urls: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for CloudSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allowed_endpoints: Vec::new(),
+            api_urls: Default::default(),
+        }
+    }
+}
+
 /// Extended audit (0.7 phase 5a, docs/E2EE-SSO-AUDIT.md §4).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -599,6 +622,7 @@ pub struct ServerConfig {
     pub networks: NetworksSection,
     pub sso: SsoSection,
     pub audit: AuditSection,
+    pub cloud: CloudSection,
 }
 
 impl ServerConfig {

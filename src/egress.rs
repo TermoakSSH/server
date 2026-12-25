@@ -110,14 +110,46 @@ impl Egress {
     /// An HTTP client whose names only resolve to public addresses (except
     /// the hosts of allowed prefixes); no redirects.
     pub fn http_client(&self, timeout: Duration) -> reqwest::Client {
-        reqwest::Client::builder()
+        // Never a default client instead: it would reach anything.
+        self.builder()
             .timeout(timeout)
             .connect_timeout(timeout)
+            .build()
+            .expect("HTTP client")
+    }
+
+    fn builder(&self) -> reqwest::ClientBuilder {
+        reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("Termoak-Server/", env!("CARGO_PKG_VERSION")))
             .dns_resolver(Arc::new(Resolver(self.clone())))
+    }
+
+    /// Resolves a host to the addresses it may use: public ones, unless an
+    /// allowed prefix names it.
+    pub async fn resolve_host(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        let any = self.host_allowed(host);
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+            .await?
+            .filter(|a| any || is_public_ip(a.ip()))
+            .collect();
+        if addrs.is_empty() {
+            return Err(std::io::Error::other("the host has no public address"));
+        }
+        Ok(addrs)
+    }
+
+    /// Like [`http_client`](Self::http_client), for long streamed answers
+    /// (AI endpoints typed by users): no limit for the whole request, only
+    /// between reads.
+    pub fn streaming_client(&self, read: Duration) -> reqwest::Client {
+        // A proxy would resolve the names by itself.
+        self.builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(read)
             .build()
-            .unwrap_or_default()
+            .expect("HTTP client")
     }
 
     /// Resolves a syslog host to the addresses it may use.

@@ -10,13 +10,14 @@ use termoak_core::Id;
 use termoak_ssh::{
     ContainerAction, CronSummary, FirewallSummary, HostMetrics, OpsActionResult, OpsLogOutput,
     OpsSnapshot, PortsSummary, ServiceAction, collect_metrics, docker_action, docker_logs,
-    list_cron, list_firewall, list_ops, list_ports, systemd_action, systemd_logs, tail_file,
+    list_cron, list_firewall, list_ops, list_ports, systemd_action, systemd_logs, tail_file_from,
     valid_container_id, valid_unit_name,
 };
 
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
+use crate::vaults::audit_host;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -167,16 +168,8 @@ async fn run_docker_action(
             return Err(e.into());
         }
     };
-    let _ = st
-        .store
-        .audit(
-            u.id(),
-            &format!("user:{}", u.id()),
-            "host.ops.docker",
-            Some(id.to_string()),
-            json!({"container": container, "action": act.as_str(), "ok": res.ok}),
-        )
-        .await;
+    let detail = json!({"container": container, "action": act.as_str(), "ok": res.ok, "timed_out": res.timed_out});
+    audit_host(&st, &u, id, "host.ops.docker", detail).await?;
     Ok(Json(res))
 }
 
@@ -229,16 +222,8 @@ async fn run_systemd_action(
             return Err(e.into());
         }
     };
-    let _ = st
-        .store
-        .audit(
-            u.id(),
-            &format!("user:{}", u.id()),
-            "host.ops.systemd",
-            Some(id.to_string()),
-            json!({"unit": unit, "action": act.as_str(), "sudo": opts.sudo, "ok": res.ok}),
-        )
-        .await;
+    let detail = json!({"unit": unit, "action": act.as_str(), "sudo": opts.sudo, "ok": res.ok, "timed_out": res.timed_out});
+    audit_host(&st, &u, id, "host.ops.systemd", detail).await?;
     Ok(Json(res))
 }
 
@@ -266,6 +251,9 @@ struct FileTailQuery {
     path: String,
     #[serde(default = "default_file_lines")]
     lines: u32,
+    /// `next_offset` of the previous answer: only what was written since.
+    #[serde(default)]
+    from: Option<u64>,
 }
 
 fn default_file_lines() -> u32 {
@@ -279,8 +267,15 @@ async fn get_file_tail(
     Query(q): Query<FileTailQuery>,
 ) -> ApiResult<Json<OpsLogOutput>> {
     let conn = st.pool.get(u.id(), id).await?;
-    match tail_file(&conn, &q.path, q.lines).await {
-        Ok(out) => Ok(Json(out)),
+    match tail_file_from(&conn, &q.path, q.lines, q.from).await {
+        Ok(out) => {
+            // Once per file, not on every read of who follows it.
+            if q.from.is_none() {
+                let detail = json!({"path": q.path, "ok": out.error.is_none()});
+                audit_host(&st, &u, id, "host.ops.tail", detail).await?;
+            }
+            Ok(Json(out))
+        }
         Err(e) => {
             st.pool.invalidate(u.id(), id).await;
             Err(e.into())

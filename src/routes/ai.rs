@@ -316,7 +316,13 @@ async fn set_key(
     let model = clean_model(req.model.as_deref())?;
     let base_url = clean_base_url(&st, &provider, req.base_url.as_deref())?;
     let existing = st.store.user_ai_key_secret(u.id(), &provider).await?;
-    if is_custom && base_url.is_none() && existing.as_ref().and_then(|e| e.base_url.as_ref()).is_none() {
+    if is_custom
+        && base_url.is_none()
+        && existing
+            .as_ref()
+            .and_then(|e| e.base_url.as_ref())
+            .is_none()
+    {
         return Err(ApiError::bad_request(
             "the custom provider requires a base_url (e.g. https://api.example.com/v1)",
         ));
@@ -333,7 +339,13 @@ async fn set_key(
         None if is_custom && existing.is_none() => {
             // Keyless custom endpoint (e.g. self-hosted Ollama / vLLM): store with empty key.
             st.store
-                .set_user_ai_key_with_url(u.id(), &provider, "", model.as_deref(), base_url.as_deref())
+                .set_user_ai_key_with_url(
+                    u.id(),
+                    &provider,
+                    "",
+                    model.as_deref(),
+                    base_url.as_deref(),
+                )
                 .await?
         }
         // Without a key, only the model (and optional base_url) of the saved entry changes.
@@ -931,6 +943,8 @@ pub struct NewTask {
     /// Terminal it was launched from (context).
     pub session_id: Option<uuid::Uuid>,
     pub effort: Option<String>,
+    /// Profile it works with (an `id` of `profiles` in `GET /ai/providers`).
+    pub profile: Option<String>,
     /// Run it on the hosts of this group (and its subgroups).
     pub group_id: Option<uuid::Uuid>,
     /// Run it on the hosts with this tag.

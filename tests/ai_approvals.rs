@@ -554,3 +554,50 @@ async fn multi_host_tasks_notify_only_when_the_parent_finishes() {
     assert_eq!(pushes.len(), 1, "{pushes:?}");
     assert_eq!(pushes[0]["message"]["data"]["task_id"], id.as_str());
 }
+
+/// Going on with a conversation keeps counting its events: none is lost, or
+/// numbered below the ones an app already has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_go_on_counting() {
+    let dir = tempfile::tempdir().unwrap();
+    let (srv, _seen) = start(&dir).await;
+    let ana = srv.user("Ana").await;
+    let new = json!({"prompt": "hello", "mode": "read_only"});
+    let task = srv.ok("/api/v1/ai/tasks", &ana, new).await;
+    let id = task["id"].as_str().unwrap().to_string();
+    let path = format!("/api/v1/ai/tasks/{id}");
+    for turn in 0..8 {
+        wait_task(&srv, &ana, &id, |t| t["status"] == "completed").await;
+        // At once, with the last events of the turn still being saved.
+        if turn % 2 == 0 {
+            let more = json!({"text": format!("more {turn}")});
+            srv.ok(&format!("{path}/messages"), &ana, more).await;
+        } else {
+            srv.ok(&format!("{path}/retry"), &ana, json!({})).await;
+        }
+    }
+    wait_task(&srv, &ana, &id, |t| t["status"] == "completed").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let list = events(&srv, &ana, &id).await;
+    let seqs: Vec<i64> = list.iter().map(|e| e["seq"].as_i64().unwrap()).collect();
+    assert_eq!(seqs, (1..=seqs.len() as i64).collect::<Vec<_>>());
+    let text = serde_json::to_string(&list).unwrap();
+    for turn in [0, 2, 4, 6] {
+        assert!(text.contains(&format!("more {turn}")), "{turn}: {text}");
+    }
+
+    // Events saved by a server that was restarted since.
+    let old = termoak_core::store::AiEventRow {
+        task_id: id.parse().unwrap(),
+        seq: 500,
+        kind: "notice".into(),
+        data: json!({"type": "notice", "message": "old"}),
+        created_at: 1,
+    };
+    srv.state.store.ai_append_event(old).await.unwrap();
+    let more = json!({"text": "after"});
+    srv.ok(&format!("{path}/messages"), &ana, more).await;
+    wait_task(&srv, &ana, &id, |t| t["status"] == "completed").await;
+    let r = srv.get(&format!("{path}/events?after=500"), &ana).await;
+    assert!(r.body.to_string().contains("after"), "{}", r.body);
+}

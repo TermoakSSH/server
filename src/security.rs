@@ -7,6 +7,7 @@
 //! requests, ending windows, retiring CAs) in `routes::security::spawn_job`.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -119,13 +120,18 @@ impl Gate {
     }
 }
 
+/// Private key, its public key and when it expires (ms).
+type EphemeralKey = (Zeroizing<String>, termoak_ssh::PublicKey, i64);
+/// `(user, host, key fingerprint)`.
+type CertKey = (Id, Id, String);
+
 /// Teams security service.
 pub struct Security {
     store: Store,
     instance_id: String,
-    ephemeral: Mutex<HashMap<Id, (Zeroizing<String>, termoak_ssh::PublicKey, i64)>>,
-    /// `(user, host, key fingerprint)` → `(certificate, valid_before ms)`.
-    certs: Mutex<HashMap<(Id, Id, String), (String, i64)>>,
+    ephemeral: Mutex<HashMap<Id, EphemeralKey>>,
+    /// `(certificate, valid_before ms)` of each user, host and key.
+    certs: Mutex<HashMap<CertKey, (String, i64)>>,
 }
 
 /// Does a request's target cover this host?
@@ -649,8 +655,8 @@ impl Security {
             if v.kind == VaultKind::Team
                 && let Some(t) = v.owner_team_id
             {
-                if !team_policies.contains_key(&t) {
-                    team_policies.insert(t, self.store.team_policy(t).await.unwrap_or_default());
+                if let Entry::Vacant(e) = team_policies.entry(t) {
+                    e.insert(self.store.team_policy(t).await.unwrap_or_default());
                 }
                 let tp = &team_policies[&t];
                 p.team_id = Some(t);

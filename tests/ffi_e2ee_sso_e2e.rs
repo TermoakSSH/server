@@ -390,7 +390,8 @@ fn e2ee_from_the_engine() {
     let orphaned = block_on(ana.e2ee_reset(false)).unwrap();
     assert_eq!(orphaned, vec![ops.id.clone()]);
     let old_fp = st.key.as_ref().unwrap().fingerprint.clone();
-    let rotated = block_on(ana.e2ee_rotate_user_key(Some("new horse battery staple".into()))).unwrap();
+    let rotated =
+        block_on(ana.e2ee_rotate_user_key(Some("new horse battery staple".into()))).unwrap();
     assert_ne!(rotated.key.fingerprint, old_fp);
     assert!(e2ee_recovery_key_valid(rotated.recovery_key.clone()));
     assert_eq!(rotated.recovery_key.split(' ').count(), 24);

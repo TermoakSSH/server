@@ -11,6 +11,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 pub mod account;
 pub mod audit;
 pub mod auth;
+pub mod cloud;
 pub mod config;
 pub mod devices;
 pub mod e2ee;
@@ -103,6 +104,10 @@ pub async fn start_sessions(state: &AppState) -> anyhow::Result<()> {
     routes::security::spawn_job(state.clone());
     // Audit sinks and retention (0.7 phase 5a).
     audit::spawn_jobs(state.clone());
+    // Automatic syncs of cloud accounts (0.8).
+    if state.config.cloud.enabled {
+        cloud::spawn_job(state.clone());
+    }
     let closed = state.store.close_orphan_sessions(&keep).await?;
     if closed > 0 {
         tracing::info!(closed, "sessions marked as closed after the restart");
@@ -155,11 +160,15 @@ pub async fn build_state(config: ServerConfig) -> anyhow::Result<AppState> {
         sessions.set_dialer(netd.dialer());
         netd
     });
-    let ai = AiEngine::new(
+    // Endpoints users type for their own AI: public addresses only.
+    let user_http = egress::Egress::new(&config.ai.allowed_custom_urls)
+        .streaming_client(Duration::from_secs(600));
+    let ai = AiEngine::for_server(
         store.clone(),
         pool.clone(),
         Some(sessions.clone() as Arc<dyn termoak_ai::SessionAccess>),
         config.ai.clone(),
+        user_http,
     )
     .await?;
     ai.set_mcp_url(config.local_mcp_url());
