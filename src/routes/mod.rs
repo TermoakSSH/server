@@ -4,6 +4,7 @@ pub mod ai;
 pub mod cloud;
 pub mod entities;
 pub mod events;
+pub mod host_ca;
 pub mod networks;
 pub mod ops;
 pub mod security;
@@ -61,6 +62,7 @@ pub fn router(state: AppState) -> Router {
         .merge(vaults::routes())
         .merge(networks::routes())
         .merge(security::routes())
+        .merge(host_ca::routes())
         .merge(crate::e2ee::routes())
         .merge(crate::sso::routes())
         .merge(crate::audit::routes())

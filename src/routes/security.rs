@@ -24,7 +24,9 @@ use termoak_core::model::{
     Group, Host, Identity, SessionInfo, SessionStatus, SshKey, TeamRole, VaultKind, VaultRole,
 };
 use termoak_core::store::SecretUse;
-use termoak_core::store::security::{CaOwner, CertFilter, CertSelector, RequestFilter};
+use termoak_core::store::security::{
+    CaOwner, CertFilter, CertSelector, NewApproval, RequestFilter,
+};
 use termoak_core::time::now_ms;
 use termoak_core::{Id, new_id};
 use termoak_ssh::ca;
@@ -115,16 +117,16 @@ pub fn upload_routes() -> Router<AppState> {
 // ---------------------------------------------------------------------------
 
 /// Whose CA a route is about.
-struct CaScope {
-    owner: CaOwner,
+pub(super) struct CaScope {
+    pub owner: CaOwner,
     /// The team's name, or "personal".
-    label: String,
-    can_manage: bool,
+    pub label: String,
+    pub can_manage: bool,
     /// `/api/v1/teams/{id}/ca` or `/api/v1/me/ca`.
     base: String,
 }
 
-async fn team_scope(st: &AppState, u: &AuthUser, team: Id) -> ApiResult<CaScope> {
+pub(super) async fn team_scope(st: &AppState, u: &AuthUser, team: Id) -> ApiResult<CaScope> {
     let role = st.store.team_role(team, u.id()).await?;
     let role = if u.user.is_admin {
         Some(TeamRole::Owner)
@@ -153,7 +155,7 @@ async fn team_scope(st: &AppState, u: &AuthUser, team: Id) -> ApiResult<CaScope>
     })
 }
 
-fn me_scope(u: &AuthUser) -> CaScope {
+pub(super) fn me_scope(u: &AuthUser) -> CaScope {
     CaScope {
         owner: CaOwner::User(u.id()),
         label: "personal".into(),
@@ -162,7 +164,7 @@ fn me_scope(u: &AuthUser) -> CaScope {
     }
 }
 
-fn manage(scope: &CaScope) -> ApiResult<()> {
+pub(super) fn manage(scope: &CaScope) -> ApiResult<()> {
     if scope.can_manage {
         Ok(())
     } else {
@@ -256,7 +258,7 @@ pub struct InstallQuery {
     pub refresh: Option<String>,
 }
 
-fn flag(v: &Option<String>) -> bool {
+pub(super) fn flag(v: &Option<String>) -> bool {
     v.as_deref()
         .is_some_and(|v| matches!(v, "1" | "true" | "yes" | "on"))
 }
@@ -277,7 +279,7 @@ pub struct RevokeCerts {
     pub reason: Option<String>,
 }
 
-async fn ca_audit(
+pub(super) async fn ca_audit(
     st: &AppState,
     u: &AuthUser,
     scope: &CaScope,
@@ -351,13 +353,8 @@ async fn do_ca_rotate(
     Ok(Json(ca_overview(&st, &scope).await?))
 }
 
-async fn do_ca_disable(
-    st: AppState,
-    u: AuthUser,
-    scope: CaScope,
-    q: ConfirmQuery,
-) -> ApiResult<Json<Value>> {
-    manage(&scope)?;
+/// Disabling a CA asks for its owner's name.
+pub(super) fn confirmed(scope: &CaScope, q: &ConfirmQuery) -> ApiResult<()> {
     if q.confirm.as_deref().map(str::trim) != Some(scope.label.trim()) {
         return Err(ApiError::bad_request(format!(
             "confirm with ?confirm={} (the team's name, or \"personal\")",
@@ -365,6 +362,17 @@ async fn do_ca_disable(
         ))
         .with_code("confirmation_required"));
     }
+    Ok(())
+}
+
+async fn do_ca_disable(
+    st: AppState,
+    u: AuthUser,
+    scope: CaScope,
+    q: ConfirmQuery,
+) -> ApiResult<Json<Value>> {
+    manage(&scope)?;
+    confirmed(&scope, &q)?;
     let n = st.store.disable_ca(scope.owner).await?;
     ca_audit(&st, &u, &scope, "ca.disable", json!({"retired": n})).await?;
     changed_owner_vaults(&st, scope.owner).await;
@@ -430,7 +438,7 @@ async fn do_ca_certs(st: AppState, scope: CaScope, q: CertListQuery) -> ApiResul
     let list = st
         .store
         .certificates(CertFilter {
-            owner: Some(scope.owner),
+            owner: Some(scope.owner.into()),
             user: q.user_id,
             active_only: flag(&q.active),
             limit: q.limit.unwrap_or(200),
@@ -454,7 +462,7 @@ async fn do_ca_revoke(
         (Some(s), None, None) => {
             st.store
                 .revoke_certificates(
-                    Some(scope.owner),
+                    Some(scope.owner.into()),
                     CertSelector::Serial(s),
                     u.id(),
                     reason.clone(),
@@ -465,7 +473,7 @@ async fn do_ca_revoke(
             st.security.forget_user(user);
             st.store
                 .revoke_certificates(
-                    Some(scope.owner),
+                    Some(scope.owner.into()),
                     CertSelector::User(user),
                     u.id(),
                     reason.clone(),
@@ -484,7 +492,7 @@ async fn do_ca_revoke(
             for c in st
                 .store
                 .certificates(CertFilter {
-                    owner: Some(scope.owner),
+                    owner: Some(scope.owner.into()),
                     active_only: true,
                     limit: 1000,
                     ..Default::default()
@@ -496,7 +504,7 @@ async fn do_ca_revoke(
                 out.extend(
                     st.store
                         .revoke_certificates(
-                            Some(scope.owner),
+                            Some(scope.owner.into()),
                             CertSelector::Serial(c.serial),
                             u.id(),
                             reason.clone(),
@@ -517,7 +525,7 @@ async fn do_ca_revoke(
 }
 
 /// Members re-read `Vault.policy` (`certificates` flag) of an owner's vaults.
-async fn changed_owner_vaults(st: &AppState, owner: CaOwner) {
+pub(super) async fn changed_owner_vaults(st: &AppState, owner: CaOwner) {
     let vaults: Vec<Id> = match owner {
         CaOwner::Team(t) => st
             .store
@@ -562,6 +570,7 @@ macro_rules! team_and_me {
     };
     (@unwrap $e:ident) => { $e.0 };
 }
+pub(super) use team_and_me;
 
 async fn ca_get(st: AppState, _u: AuthUser, scope: CaScope) -> ApiResult<Json<Value>> {
     do_ca(st, scope).await
@@ -656,6 +665,56 @@ async fn public_krl(State(st): State<AppState>, Path(owner): Path<Id>) -> ApiRes
     krl_response(&st, owner).await
 }
 
+/// Puts `lines` in sshd's configuration, in a file of `sshd_config.d` or in
+/// a block of `sshd_config` marked with `mark`, and undoes it if `sshd -t`
+/// does not like it. Expects `SSHD_CONFIG` and `SSHD`.
+pub(super) fn sshd_block(mark: &str, file: &str, lines: &[String]) -> String {
+    format!(
+        r##"BLOCK="# BEGIN {mark}
+{lines}
+# END {mark}"
+if [ -d /etc/ssh/sshd_config.d ] && grep -Eqi '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG"; then
+  TARGET=/etc/ssh/sshd_config.d/{file}
+  [ -f "$TARGET" ] && cp -p "$TARGET" "$TARGET.termoak.bak"
+  printf '%s\n' "$BLOCK" > "$TARGET"
+else
+  TARGET=$SSHD_CONFIG
+  cp -p "$SSHD_CONFIG" "$SSHD_CONFIG.termoak.bak"
+  # At the top: sshd keeps the first value, and nothing after a Match block
+  # applies globally.
+  sed '/^# BEGIN {mark}$/,/^# END {mark}$/d' "$SSHD_CONFIG.termoak.bak" > "$SSHD_CONFIG.termoak.tmp"
+  {{ printf '%s\n' "$BLOCK"; cat "$SSHD_CONFIG.termoak.tmp"; }} > "$SSHD_CONFIG"
+  rm -f "$SSHD_CONFIG.termoak.tmp"
+fi
+if ! "$SSHD" -t; then
+  echo "termoak: sshd -t failed, restoring the previous configuration" >&2
+  if [ "$TARGET" = "$SSHD_CONFIG" ]; then
+    mv "$SSHD_CONFIG.termoak.bak" "$SSHD_CONFIG"
+  elif [ -f "$TARGET.termoak.bak" ]; then
+    mv "$TARGET.termoak.bak" "$TARGET"
+  else
+    rm -f "$TARGET"
+  fi
+  exit 1
+fi
+"##,
+        lines = lines.join("\n"),
+    )
+}
+
+/// Makes the running sshd read its configuration again (open connections
+/// stay).
+pub(super) const RELOAD_SSHD: &str = r#"if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet ssh 2>/dev/null; then
+  systemctl reload ssh
+elif command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sshd 2>/dev/null; then
+  systemctl reload sshd
+elif command -v service >/dev/null 2>&1; then
+  service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || true
+elif [ -f /var/run/sshd.pid ]; then
+  kill -HUP "$(cat /var/run/sshd.pid)"
+fi
+"#;
+
 /// The host install script (POSIX sh, public data only).
 fn install_script(
     label: &str,
@@ -706,37 +765,7 @@ mv "$CA_FILE.new" "$CA_FILE"
             "mkdir -p {PRINCIPALS_DIR}\nchmod 755 {PRINCIPALS_DIR}\n# One file per login user: {PRINCIPALS_DIR}/<user> with the principals allowed\n# to log in as that user, one per line (e.g. prod-admin).\n"
         ));
     }
-    s.push_str(&format!(
-        r##"BLOCK="# BEGIN termoak
-{lines}
-# END termoak"
-if [ -d /etc/ssh/sshd_config.d ] && grep -Eqi '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG"; then
-  TARGET=/etc/ssh/sshd_config.d/10-termoak.conf
-  [ -f "$TARGET" ] && cp -p "$TARGET" "$TARGET.termoak.bak"
-  printf '%s\n' "$BLOCK" > "$TARGET"
-else
-  TARGET=$SSHD_CONFIG
-  cp -p "$SSHD_CONFIG" "$SSHD_CONFIG.termoak.bak"
-  # At the top: sshd keeps the first value, and nothing after a Match block
-  # applies globally.
-  sed '/^# BEGIN termoak$/,/^# END termoak$/d' "$SSHD_CONFIG.termoak.bak" > "$SSHD_CONFIG.termoak.tmp"
-  {{ printf '%s\n' "$BLOCK"; cat "$SSHD_CONFIG.termoak.tmp"; }} > "$SSHD_CONFIG"
-  rm -f "$SSHD_CONFIG.termoak.tmp"
-fi
-if ! "$SSHD" -t; then
-  echo "termoak: sshd -t failed, restoring the previous configuration" >&2
-  if [ "$TARGET" = "$SSHD_CONFIG" ]; then
-    mv "$SSHD_CONFIG.termoak.bak" "$SSHD_CONFIG"
-  elif [ -f "$TARGET.termoak.bak" ]; then
-    mv "$TARGET.termoak.bak" "$TARGET"
-  else
-    rm -f "$TARGET"
-  fi
-  exit 1
-fi
-"##,
-        lines = lines.join("\n"),
-    ));
+    s.push_str(&sshd_block("termoak", "10-termoak.conf", &lines));
     if let Some((keys_url, krl_url)) = refresh {
         let krl_line = if krl_b64.is_some() {
             format!(" && curl -fsS {krl_url} -o {KRL_FILE}.tmp && mv {KRL_FILE}.tmp {KRL_FILE}")
@@ -747,19 +776,8 @@ fi
             "if [ -d /etc/cron.d ] && command -v curl >/dev/null 2>&1; then\n  echo '*/15 * * * * root curl -fsS {keys_url} -o {CA_FILE}.tmp && mv {CA_FILE}.tmp {CA_FILE}{krl_line}' > /etc/cron.d/termoak-ca\n  chmod 644 /etc/cron.d/termoak-ca\nfi\n"
         ));
     }
-    s.push_str(
-        r#"if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet ssh 2>/dev/null; then
-  systemctl reload ssh
-elif command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sshd 2>/dev/null; then
-  systemctl reload sshd
-elif command -v service >/dev/null 2>&1; then
-  service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || true
-elif [ -f /var/run/sshd.pid ]; then
-  kill -HUP "$(cat /var/run/sshd.pid)"
-fi
-echo "termoak: this host now trusts the certificate authority."
-"#,
-    );
+    s.push_str(RELOAD_SSHD);
+    s.push_str("echo \"termoak: this host now trusts the certificate authority.\"\n");
     s
 }
 
@@ -973,6 +991,28 @@ async fn set_access_policy(
             );
         }
     }
+    // Enough people to approve, also when an older app leaves the number
+    // out (it stays as it was).
+    let current = st
+        .store
+        .access_policies(id)
+        .await?
+        .into_iter()
+        .find(|p| p.target_kind == req.target_kind && p.target_id == req.target_id)
+        .map_or(1, |p| p.policy.needed());
+    let needed = req.policy.approvals_needed.unwrap_or(current);
+    if needed > 1 && req.policy.mode.requires_approval() {
+        let mut rec = fallback_policy(id);
+        rec.policy = req.policy.clone();
+        let eligible = st.security.approvers(id, &rec).await.len() as u32;
+        if eligible < needed {
+            return Err(not_enough_approvers(
+                StatusCode::BAD_REQUEST,
+                eligible,
+                needed,
+            ));
+        }
+    }
     let rec = st
         .store
         .set_access_policy(id, req.target_kind, req.target_id, req.policy, ctx.id())
@@ -1114,6 +1154,32 @@ fn fallback_policy(vault: Id) -> AccessPolicyRecord {
     }
 }
 
+/// Fewer people could approve than needed.
+fn not_enough_approvers(status: StatusCode, eligible: u32, needed: u32) -> ApiError {
+    ApiError::new(
+        status,
+        codes::ACCESS_NOT_ENOUGH_APPROVERS,
+        format!("{needed} people must approve and only {eligible} can"),
+    )
+    .with_detail("eligible", eligible)
+    .with_detail("needed", needed)
+}
+
+/// Who may approve a request under `policy` now (its requester only with
+/// self-approval).
+async fn eligible_approvers(
+    st: &AppState,
+    vault: Id,
+    policy: &AccessPolicyRecord,
+    requester: Id,
+) -> Vec<Id> {
+    let mut list = st.security.approvers(vault, policy).await;
+    if !policy.policy.allow_self_approval {
+        list.retain(|a| *a != requester);
+    }
+    list
+}
+
 async fn request_json(st: &AppState, me: Id, req: &AccessRequest) -> Value {
     let mut v = json!(req);
     let can_decide = match st.store.vault_access(me).await {
@@ -1126,7 +1192,9 @@ async fn request_json(st: &AppState, me: Id, req: &AccessRequest) -> Value {
             let approver = st.security.is_approver(me, req.vault_id, &policy).await;
             match req.status {
                 AccessRequestStatus::Pending => {
-                    approver && (req.requester_id != me || policy.policy.allow_self_approval)
+                    approver
+                        && (req.requester_id != me || policy.policy.allow_self_approval)
+                        && !req.approvals.iter().any(|a| a.user_id == me)
                 }
                 AccessRequestStatus::Approved if req.active => {
                     approver || access.role(req.vault_id) == Some(VaultRole::Manager)
@@ -1163,6 +1231,12 @@ async fn notify(st: &AppState, req: &AccessRequest, event: &str, approvers: &[Id
                     };
                     push.access_request(*a, req.id, &name, &req.target_label, Some(req.expires_at));
                 }
+            }
+        }
+        // One more approval, others missing: only who gave it is done.
+        "updated" => {
+            for a in &req.approvals {
+                push.access_request_resolved(a.user_id, req.id);
             }
         }
         _ => {
@@ -1253,6 +1327,15 @@ async fn create_request(
         .with_code(codes::ACCESS_DURATION_TOO_LONG)
         .with_detail("max_minutes", policy.policy.max_minutes));
     }
+    let needed = policy.policy.needed();
+    if needed > 1 {
+        let eligible = eligible_approvers(&st, vault, &policy, ctx.id())
+            .await
+            .len() as u32;
+        if eligible < needed {
+            return Err(not_enough_approvers(StatusCode::CONFLICT, eligible, needed));
+        }
+    }
     let now = now_ms();
     let created = st
         .store
@@ -1277,6 +1360,8 @@ async fn create_request(
             starts_at: None,
             ends_at: None,
             self_approved: false,
+            approvals_needed: needed,
+            approvals: Vec::new(),
             active: false,
         })
         .await?;
@@ -1462,13 +1547,28 @@ async fn approve_request(
         .with_code(codes::ACCESS_DURATION_TOO_LONG));
     }
     let reason = clean_reason(body.reason);
-    let approved = st
+    let eligible = eligible_approvers(&st, req.vault_id, &policy, req.requester_id).await;
+    let after = st
         .store
-        .approve_access_request(id, ctx.id(), minutes, reason.clone(), self_approved)
+        .approve_access_request(
+            id,
+            NewApproval {
+                by: ctx.id(),
+                minutes,
+                reason: reason.clone(),
+                self_approved,
+            },
+            policy.policy.needed(),
+            eligible,
+        )
         .await?;
-    st.security.forget_user(approved.requester_id);
+    let complete = after.status == AccessRequestStatus::Approved;
+    if complete {
+        st.security.forget_user(after.requester_id);
+    }
     let approvers = st.security.approvers(req.vault_id, &policy).await;
-    notify(&st, &approved, "approved", &approvers).await;
+    let event = if complete { "approved" } else { "updated" };
+    notify(&st, &after, event, &approvers).await;
     st.store
         .audit_vault(
             ctx.id(),
@@ -1476,17 +1576,19 @@ async fn approve_request(
             "access.approve",
             Some(format!(
                 "{}:{}",
-                approved.target_kind.as_str(),
-                approved.target_id
+                after.target_kind.as_str(),
+                after.target_id
             )),
             json!({
-                "request": id, "requester": approved.requester_id, "minutes": minutes,
-                "ends_at": approved.ends_at, "reason": reason, "self_approved": self_approved,
+                "request": id, "requester": after.requester_id, "minutes": minutes,
+                "ends_at": after.ends_at, "reason": reason, "self_approved": self_approved,
+                "approvals": after.approvals.len(), "needed": after.approvals_needed,
+                "complete": complete,
             }),
-            approved.vault_id,
+            after.vault_id,
         )
         .await?;
-    Ok(Json(request_json(&st, ctx.id(), &approved).await))
+    Ok(Json(request_json(&st, ctx.id(), &after).await))
 }
 
 async fn deny_request(
@@ -1719,8 +1821,14 @@ pub async fn run_job(st: &AppState) {
         }
         Err(e) => tracing::warn!(error = %e, "could not end access windows"),
     }
-    if let Err(e) = st.store.retire_due_cas(now).await {
-        tracing::warn!(error = %e, "could not retire certificate authorities");
+    match st.store.retire_due_cas(now).await {
+        // The vaults say whose certificates to trust.
+        Ok(owners) => {
+            for o in owners {
+                changed_owner_vaults(st, o).await;
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "could not retire certificate authorities"),
     }
 }
 

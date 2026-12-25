@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use termoak_core::access::{
     AccessMode, AccessPolicyRecord, AccessRequest, AccessTargetKind, CaPolicy, HostAccess,
-    PrincipalContext, VaultPolicy, expand_principals, member_principal,
+    HostCaTrust, PrincipalContext, VaultPolicy, expand_principals, member_principal,
 };
 use termoak_core::error::codes;
 use termoak_core::model::{Group, Host, User, Vault, VaultKind, VaultRole};
@@ -628,6 +628,7 @@ impl Security {
             .vaults_with_access_policies(vaults.iter().map(|v| v.id).collect())
             .await?;
         let mut ca_of: HashMap<Id, bool> = HashMap::new();
+        let mut host_cas: HashMap<Id, Option<HostCaTrust>> = HashMap::new();
         let mut team_policies = HashMap::new();
         let mut out = HashMap::new();
         for v in vaults {
@@ -642,6 +643,18 @@ impl Security {
                 },
                 None => false,
             };
+            // The host CA is the owner's too, for each of their vaults.
+            let host_ca = match Self::owner_of(v) {
+                Some(o) => match host_cas.get(&o.id()) {
+                    Some(t) => Option::clone(t),
+                    None => {
+                        let t = self.store.host_ca_trust(v.id).await?;
+                        host_cas.insert(o.id(), t.clone());
+                        t
+                    }
+                },
+                None => None,
+            };
             let access_policies = with_policies.contains(&v.id);
             let mut p = VaultPolicy {
                 access_policies,
@@ -650,6 +663,7 @@ impl Security {
                 ai_allowed: access.ai_allowed(v.id),
                 networks_allowed: access.networks_allowed(v.id),
                 record_sessions: access.must_record(v.id),
+                host_ca,
                 ..Default::default()
             };
             if v.kind == VaultKind::Team
@@ -662,7 +676,7 @@ impl Security {
                 p.team_id = Some(t);
                 p.require_2fa = tp.require_2fa;
                 p.ai_approval = tp.ai.approval;
-            } else if !access_policies && !certificates {
+            } else if !access_policies && !certificates && p.host_ca.is_none() {
                 continue;
             }
             out.insert(v.id, p);
@@ -742,7 +756,7 @@ impl Security {
     }
 }
 
-fn ca_missing() -> ApiError {
+pub(crate) fn ca_missing() -> ApiError {
     ApiError::not_found("there is no certificate authority for this vault")
         .with_code(codes::CA_NOT_CONFIGURED)
 }

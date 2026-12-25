@@ -46,8 +46,7 @@ Goals:
   server; new things are hidden from clients that do not declare them.
 
 Non-goals (this phase):
-- Host certificates (`@cert-authority` in known_hosts): designed in §4.10,
-  implementation deferred.
+- Host certificates (`@cert-authority` in known_hosts): added in 0.8 (§4.10).
 - Device-side enforcement against a modified client: a member who already
   holds a secret (Editor with secrets on the device) can always use it
   outside Termoak. Real enforcement = certificates + no static secrets on
@@ -306,17 +305,66 @@ the touch happens at login as usual.
   section for revoked keys. Served at `…/ca/krl` (managers) and the public
   `ssh-ca/{owner}/krl`. Checked with `ssh-keygen -Q -f` in tests.
 
-### 4.10 Host CA (designed, deferred)
+### 4.10 Host CA (0.8 phase E)
 
-The same machinery can sign **host certificates** so members trust hosts
-without TOFU: `ssh_cas.kind = 'host'`, a host enrollment endpoint (`POST
-…/ca/host-certificates {host_id, public_key}` by a manager or a one-time
-token from the install script), `HostCertificate` lines `@cert-authority
-*.example.com ssh-ed25519 …` distributed to clients as a new known-host
-source (vault-level), and the verifier accepting a host key whose
-certificate chains to a trusted host CA with a matching principal. The
-table already has `kind`; nothing else is implemented in 4b (the verifier
-and known-hosts model changes touch every app). Deferred to 0.8.
+A second CA of the same owner (team or user) signs **host certificates**, so
+members trust a host the first time, and still do after it is reinstalled,
+without comparing fingerprints. It is a separate key (`ssh_cas.kind =
+'host'`): the user CA never signs hosts and the host CA never signs users.
+
+**Management** (owner/admin of the team; the user for a personal CA). Same
+life cycle as §4.2 (create, rotate with overlap, disable with the typed
+name):
+
+- `GET|POST|DELETE …/ca/host`, `POST …/ca/host/rotate` under `/teams/{id}`
+  and `/me`. The overview has `ca`, `previous`, `known_hosts`
+  (`@cert-authority * <key>` lines for OpenSSH clients outside Termoak),
+  `certificates` (count of valid ones) and `can_manage`.
+- `GET …/ca/host/certificates?active=1`, `POST …/ca/host/revoke {serial |
+  public_key, reason?}`.
+
+**Signing a host**: `POST /hosts/{id}/host-certificate {principals?, days?,
+public_key?, install?}`, only for who manages the CA of the vault's owner. A
+vault Admin is not enough: the certificate is trusted in every vault of the
+team, and a host behind a jump host they control could answer for any name.
+
+1. Without `public_key` the server connects to the host (its key must be
+   known already; the access policy applies as for any connection) and reads
+   `/etc/ssh/ssh_host_{ed25519,ecdsa,rsa}_key.pub`, the first that exists.
+   With `public_key` (E2EE vaults, hosts the server cannot reach) the admin
+   vouches for it and nothing is opened.
+2. Principals: the host's address plus the given ones (names or IP
+   addresses, no wildcards, at most 16). `days` 1–1825, default 365.
+3. Signed with serial, key id `termoak-host:<label>:<host id>:<serial>`, no
+   extensions or options; the row in `ssh_certs` has `purpose = 'host'` and
+   the certificate itself.
+4. `install: true` writes it next to the key, adds `HostCertificate` in
+   `sshd_config.d/11-termoak-host.conf` (or a marked block of `sshd_config`),
+   checks `sshd -t` (undoing it if it fails) and reloads, as root or with
+   `sudo -n`. The answer always has the same `script` to run by hand, and
+   `installed` / `install_error`.
+
+`GET /hosts/{id}/host-certificate` (any member): `{available, can_sign,
+certificate}`, the newest valid one of that host.
+
+**Trust in the clients**: `Vault.policy.host_ca = {keys, revoked_serials,
+revoked_keys}` (active and retiring CAs), only of the owner of **that**
+vault: a team's CA says nothing about hosts of other vaults. Resolving a host
+puts it in the hop (`ResolvedHost.host_ca`; the server reads its own tables),
+also for each jump host. The engine then:
+
+- offers certificate host key algorithms only when the hop has a trusted CA;
+- accepts a certificate of type host, signed by one of `keys`, in time, with
+  a principal equal to the address of the host (case-insensitive), without
+  unknown critical options and not revoked. Known hosts are not read or
+  written: a new key with a valid certificate is not a "changed key";
+- refuses a revoked certificate or key (`host_certificate_revoked`);
+- treats anything else (expired, other name, other CA, no certificate) as if
+  only the plain key had come: known hosts decide, as always.
+
+A server that lies about `host_ca` could make clients accept another host.
+It can already do that with the addresses it syncs, so nothing is lost, also
+in E2EE vaults (their metadata is not encrypted).
 
 ## 5. Access policies and temporary access
 
@@ -397,6 +445,28 @@ pending ────┼──── deny ──────> denied            �
   `access_expired` / `access_revoked`), pooled connections of that vault are
   dropped, and certificates issued under a revoked grant are revoked.
   Certificates issued under a grant never outlive it (TTL capped, §4.6).
+
+### 5.3b Approval by several people (0.8 phase E)
+
+- `AccessPolicy.approvals_needed` (1–10, absent = 1). A `PUT` without the
+  field keeps the current value, so an older app that saves the policy does
+  not weaken it. It is refused when fewer people could approve
+  (`access_not_enough_approvers`, detail `eligible`, `needed`), and so is a
+  request that could never reach the number (its requester does not count
+  unless `allow_self_approval`).
+- The request keeps the number it was made with; if the policy asks for more
+  later, the larger one applies.
+- `POST …/approve` records one approval per person (`access_approvals`). The
+  request stays `pending` until enough people **who can still approve** did;
+  then the window starts, with the shortest of the approved lengths. A second
+  approval by the same person: `access_already_approved`.
+- One `deny` denies, also by who had approved.
+- `AccessRequest` has `approvals_needed` and `approvals: [{user_id, name,
+  minutes, reason, created_at, self_approved}]`. `can_decide` is false for
+  who already approved.
+- Event `updated` for each approval that does not complete it; the push of
+  that approver is withdrawn, the others keep theirs. Audit `access.approve`
+  with `approvals`, `needed` and `complete`.
 
 ### 5.4 Enforcement points
 
@@ -568,6 +638,10 @@ regardless.
 | GET | `/teams/{id}/ca/certificates?user_id=&active=` | owner/admin |
 | POST | `/teams/{id}/ca/revoke` | owner/admin |
 | GET/POST/DELETE | `/me/ca`, `/me/ca/rotate`, `/me/ca/install.sh`, `/me/ca/krl`, `/me/ca/certificates`, `/me/ca/revoke` | the user |
+| GET | `/teams/{id}/ca/host` (also `/me/ca/host`) | members |
+| POST/DELETE | `/teams/{id}/ca/host` · `/rotate` · `/revoke`; GET `/certificates` | owner/admin |
+| GET | `/hosts/{id}/host-certificate` | members |
+| POST | `/hosts/{id}/host-certificate` | who manages the CA |
 | GET | `/ssh-ca/{owner_id}/keys` · `/ssh-ca/{owner_id}/krl` | public |
 | GET/PUT | `/teams/{id}/policy` | members / owner+admin |
 | GET | `/teams/{id}/compliance` | owner/admin |
@@ -584,7 +658,8 @@ regardless.
 | GET | `/vaults/{id}/recordings`, `/vaults/{id}/recordings/{session_id}` | managers |
 
 `/info` → `features.teams_security: {"ca": true, "access_requests": true,
-"policies": true, "roles_v2": true, "recording_upload": true}`.
+"policies": true, "roles_v2": true, "recording_upload": true}`; 0.8 adds
+`"host_ca": true, "multi_approval": true`.
 
 New error codes: `connect_only`, `secret_reveal_forbidden`,
 `access_approval_required`, `access_needs_server` (client),
@@ -595,7 +670,8 @@ New error codes: `connect_only`, `secret_reveal_forbidden`,
 `certificate_proof_invalid`,
 `certificate_no_principals`, `team_2fa_required`, `policy_requires_2fa`,
 `ai_forbidden_by_policy`, `networks_forbidden_by_policy`,
-`recording_required`.
+`recording_required`; 0.8: `access_not_enough_approvers`,
+`access_already_approved`, `host_certificate_revoked`, `host_key_unreadable`.
 
 Session notice close reasons: `access_expired`, `access_revoked`.
 
@@ -643,6 +719,17 @@ ALTER TABLE vaults ADD COLUMN policy TEXT;   -- clients: the effective policy fr
 `access_policies(vault_id)`.) No data is rewritten: existing roles, teams and
 vaults keep their meaning; a dry run on a copy of the staging database is part
 of the deployment.
+
+Schema v18 (0.8 phase E):
+
+```sql
+ALTER TABLE access_requests ADD COLUMN approvals_needed INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE access_approvals (
+    request_id TEXT NOT NULL, user_id TEXT NOT NULL, minutes INTEGER NOT NULL,
+    reason TEXT, self_approved INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+    PRIMARY KEY (request_id, user_id));
+ALTER TABLE ssh_certs ADD COLUMN certificate TEXT;   -- host certificates only
+```
 
 ## 9. Core and FFI surface
 
@@ -878,8 +965,7 @@ Found on the way (for the next phases):
 
 ## 14. Deferred / open
 
-- Host CA (§4.10) → 0.8.
 - Team default notification preferences applied by the server (§6.6).
-- Multi-approver (N of M) requests; scheduled windows (start later).
+- Scheduled windows (start later).
 - Certificates for device-only keys without proof (not planned: proof is
   cheap); SSO-bound certificates (phase 5).

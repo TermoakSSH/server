@@ -2017,7 +2017,84 @@ fn security_endpoints() -> Vec<Ep> {
             Ref("RevokeCerts"),
             Object,
         ));
+        // Host certificates (0.8).
+        v.push(ep(
+            Get,
+            at("/host"),
+            "teams",
+            text(format!(
+                "Host CA of {who}: keys, known_hosts lines, valid certificates"
+            )),
+            None,
+            Object,
+        ));
+        v.push(ep(
+            Post,
+            at("/host"),
+            "teams",
+            text(format!("Create {who} host CA (owners/admins)")),
+            Ref("CreateCa"),
+            Object,
+        ));
+        v.push(Ep {
+            query: &["confirm"],
+            ..ep(
+                Delete,
+                at("/host"),
+                "teams",
+                text(format!(
+                    "Disable {who} host CA (?confirm=<team name|personal>)"
+                )),
+                None,
+                Object,
+            )
+        });
+        v.push(ep(
+            Post,
+            at("/host/rotate"),
+            "teams",
+            text(format!("Rotate {who} host CA with an overlap (720 h)")),
+            Ref("RotateCa"),
+            Object,
+        ));
+        v.push(Ep {
+            query: &["active", "limit"],
+            ..ep(
+                Get,
+                at("/host/certificates"),
+                "teams",
+                text(format!("Host certificates signed by {who} CA")),
+                None,
+                List("IssuedCertificate"),
+            )
+        });
+        v.push(ep(
+            Post,
+            at("/host/revoke"),
+            "teams",
+            text(format!(
+                "Revoke host certificates of {who} CA (serial or host key)"
+            )),
+            Ref("RevokeHostCert"),
+            Object,
+        ));
     }
+    v.push(ep(
+        Get,
+        "/api/v1/hosts/{id}/host-certificate",
+        "hosts",
+        "The host's certificate from its vault's host CA",
+        None,
+        Ref("HostCertificateInfo"),
+    ));
+    v.push(ep(
+        Post,
+        "/api/v1/hosts/{id}/host-certificate",
+        "hosts",
+        "Sign the host's key (who manages the CA) and, optionally, install it",
+        Ref("SignHost"),
+        Ref("SignedHost"),
+    ));
     v.push(Ep {
         auth: false,
         ..ep(
@@ -2461,7 +2538,9 @@ pub fn document() -> OpenApi {
         .schema_from::<termoak_core::access::AccessPolicy>()
         .schema_from::<termoak_core::access::AccessPolicyRecord>()
         .schema_from::<termoak_core::access::AccessRequestStatus>()
+        .schema_from::<termoak_core::access::AccessApproval>()
         .schema_from::<termoak_core::access::AccessRequest>()
+        .schema_from::<termoak_core::access::HostCaTrust>()
         .schema_from::<termoak_core::access::HostAccess>()
         .schema_from::<termoak_core::access::Team2fa>()
         .schema_from::<termoak_core::access::CaStatus>()
@@ -2471,6 +2550,10 @@ pub fn document() -> OpenApi {
         .schema_from::<crate::routes::security::CreateCa>()
         .schema_from::<crate::routes::security::RotateCa>()
         .schema_from::<crate::routes::security::RevokeCerts>()
+        .schema_from::<crate::routes::host_ca::RevokeHostCert>()
+        .schema_from::<crate::routes::host_ca::HostCertificateInfo>()
+        .schema_from::<crate::routes::host_ca::SignHost>()
+        .schema_from::<crate::routes::host_ca::SignedHost>()
         .schema_from::<crate::routes::security::SetAccessPolicy>()
         .schema_from::<crate::routes::security::CreateAccessRequest>()
         .schema_from::<crate::routes::security::DecideRequest>()

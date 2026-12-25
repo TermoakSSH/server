@@ -697,6 +697,7 @@ fn server_end_to_end() {
         group_id: None,
         tag: None,
         fan_out: false,
+        profile: None,
     }))
     .unwrap();
     let done = wait_task(&core, &task.id, |t| {
@@ -720,6 +721,7 @@ fn server_end_to_end() {
         group_id: None,
         tag: None,
         fan_out: false,
+        profile: None,
     }))
     .unwrap();
     assert_eq!(task.mode, AiPermissionMode::Ask);

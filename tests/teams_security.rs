@@ -644,7 +644,7 @@ async fn certificate_rules() {
 struct CaSshd {
     child: Child,
     port: u16,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     user: String,
 }
 
@@ -700,7 +700,7 @@ fn ca_sshd(ca_keys: &str) -> Option<CaSshd> {
             return Some(CaSshd {
                 child,
                 port,
-                _dir: dir,
+                dir,
                 user,
             });
         }
@@ -847,6 +847,368 @@ async fn server_side_certificates_reach_a_host_that_trusts_the_ca() {
         )
         .await;
     assert_eq!(t["ok"], false, "{t}");
+}
+
+/// The host CA vouches for hosts: signing with a pasted key, trust without
+/// known hosts, who may do it, revocation and rotation. (Reading the key
+/// from the host and installing the certificate change `/etc/ssh`: the QA
+/// suite does it in a container.)
+#[tokio::test]
+async fn host_certificates_vouch_for_hosts() {
+    let w = world("editor").await;
+    let (srv, ana, bea) = (&w.srv, &w.ana, &w.bea);
+    let user_ca = w.ca().await;
+    let Some(sshd) = ca_sshd(user_ca["keys_file"].as_str().unwrap()) else {
+        eprintln!("sshd not available: skipped");
+        return;
+    };
+    let d = sshd.dir.path().to_path_buf();
+    let base = format!("/api/v1/teams/{}/ca/host", w.team);
+    let host = w
+        .host(
+            "Web 1",
+            "127.0.0.1",
+            json!({"username": sshd.user, "port": sshd.port, "auth": "team_certificate"}),
+            json!({}),
+        )
+        .await;
+    let cert_url = format!("/api/v1/hosts/{host}/host-certificate");
+    let test_url = format!("/api/v1/hosts/{host}/test");
+    let public = std::fs::read_to_string(d.join("hk.pub")).unwrap();
+
+    // Nothing yet: members see it, only the team's admins create it.
+    let none = srv.get(&base, bea).await;
+    assert_eq!(none.status, 200, "{}", none.body);
+    assert!(none.body["ca"].is_null() && none.body["can_manage"] == false);
+    let r = srv
+        .post(&cert_url, ana, json!({"public_key": public}))
+        .await;
+    assert_eq!((r.status, r.code()), (404, "ca_not_configured"));
+    assert_eq!(srv.post(&base, bea, json!({})).await.status, 403);
+    let ca1 = srv.ok(&base, ana, json!({})).await;
+    let fp = ca1["ca"]["fingerprint"].as_str().unwrap().to_string();
+    assert_ne!(fp, user_ca["ca"]["fingerprint"].as_str().unwrap());
+    assert!(
+        ca1["known_hosts"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("@cert-authority * ssh-ed25519 ")
+    );
+    // It is not the CA people log in with.
+    let users = srv
+        .get(&format!("/api/v1/teams/{}/ca", w.team), ana)
+        .await
+        .body;
+    assert_eq!(users["ca"]["id"], user_ca["ca"]["id"]);
+    assert!(!users["keys_file"].as_str().unwrap().contains("hosts"));
+
+    // Before: the server does not know the host.
+    let t = srv.ok(&test_url, bea, json!({})).await;
+    assert_eq!(t["error_code"], "host_key_unknown", "{t}");
+
+    // Signing: Bea can edit the vault, but does not manage the CA.
+    let info = srv.get(&cert_url, bea).await.body;
+    assert_eq!(
+        (info["available"].as_bool(), info["can_sign"].as_bool()),
+        (Some(true), Some(false))
+    );
+    let r = srv
+        .post(&cert_url, bea, json!({"public_key": public}))
+        .await;
+    assert_eq!((r.status, r.code()), (403, "team_admin_only"));
+    for (bad, code) in [
+        (json!({"public_key": "nope"}), "bad_request"),
+        (
+            json!({"public_key": public, "principals": ["*.example.com"]}),
+            "invalid_name",
+        ),
+        (json!({"public_key": public, "days": 0}), "bad_request"),
+        (
+            json!({"public_key": ca1["ca"]["public_key"]}),
+            "certificate_key_not_owned",
+        ),
+    ] {
+        let r = srv.post(&cert_url, ana, bad).await;
+        assert_eq!((r.status, r.code()), (400, code), "{}", r.body);
+    }
+    let signed = srv
+        .ok(
+            &cert_url,
+            ana,
+            json!({"public_key": public, "principals": ["Web-1.example.com"], "days": 30}),
+        )
+        .await;
+    let cert = &signed["certificate"];
+    assert_eq!(
+        cert["principals"],
+        json!(["127.0.0.1", "web-1.example.com"])
+    );
+    assert_eq!(
+        (cert["purpose"].as_str(), signed["installed"].as_bool()),
+        (Some("host"), Some(false))
+    );
+    let line = cert["certificate"].as_str().unwrap();
+    let serial = cert["serial"].as_i64().unwrap();
+    let details = ca::parse_certificate(line).unwrap();
+    assert_eq!(
+        (details.cert_type.as_str(), details.ca_fingerprint.as_str()),
+        ("host", fp.as_str())
+    );
+    let sh = signed["script"].as_str().unwrap();
+    assert!(sh.contains(line) && !sh.contains("PRIVATE"));
+    let file = d.join("install.sh");
+    std::fs::write(&file, sh).unwrap();
+    assert!(
+        Command::new("sh")
+            .arg("-n")
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // On the host: every member trusts it, without known hosts.
+    std::fs::write(d.join("hk-cert.pub"), format!("{line}\n")).unwrap();
+    let cfg = d.join("cfg");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str(&format!(
+        "HostCertificate {}\n",
+        d.join("hk-cert.pub").display()
+    ));
+    std::fs::write(&cfg, text).unwrap();
+    let pid = std::fs::read_to_string(d.join("pid")).unwrap();
+    Command::new("kill")
+        .args(["-HUP", pid.trim()])
+        .status()
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let t = srv.ok(&test_url, bea, json!({})).await;
+    assert_eq!(
+        (t["ok"].as_bool(), t["server_ca"].as_str()),
+        (Some(true), Some(fp.as_str())),
+        "{t}"
+    );
+    let known = srv.get("/api/v1/known-hosts", ana).await.body;
+    assert!(!known.to_string().contains("127.0.0.1"), "{known}");
+    let info = srv.get(&cert_url, bea).await.body;
+    assert_eq!(info["certificate"]["serial"], serial);
+
+    // The apps learn whose certificates to trust, per vault.
+    let policy = |v: Value, id: String| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == id)
+            .unwrap()["policy"]
+            .clone()
+    };
+    let vaults = req_f(srv, Method::GET, "/api/v1/vaults", bea, None).await;
+    let trust = policy(vaults.body, w.prod.clone())["host_ca"].clone();
+    assert_eq!(trust["keys"], json!([ca1["ca"]["public_key"]]));
+    assert_eq!(trust["revoked_serials"], json!([]));
+    // Another vault's hosts do not trust it.
+    let other = srv.vault(bea, "Mine").await;
+    let vaults = req_f(srv, Method::GET, "/api/v1/vaults", bea, None).await;
+    assert!(policy(vaults.body, other)["host_ca"].is_null());
+
+    // Host certificates are listed apart from people's.
+    let hosts = srv.get(&format!("{base}/certificates"), ana).await.body;
+    assert_eq!(hosts.as_array().unwrap().len(), 1);
+    let people = srv
+        .get(&format!("/api/v1/teams/{}/ca/certificates", w.team), ana)
+        .await
+        .body;
+    assert!(!people.to_string().contains("\"host\""), "{people}");
+    let mine = srv.get("/api/v1/certificates", ana).await.body;
+    assert!(!mine.to_string().contains("termoak-host:"), "{mine}");
+
+    // Rotation: the previous key is still trusted, the new one signs.
+    let ca2 = srv
+        .ok(&format!("{base}/rotate"), ana, json!({"overlap_hours": 24}))
+        .await;
+    assert_eq!(ca2["previous"][0]["fingerprint"], json!(fp));
+    assert_eq!(ca2["known_hosts"].as_array().unwrap().len(), 2);
+    let t = srv.ok(&test_url, bea, json!({})).await;
+    assert_eq!(t["ok"], true, "{t}");
+
+    // Revoked: refused by everyone, even accepting new keys.
+    let r = srv
+        .ok(
+            &format!("{base}/revoke"),
+            ana,
+            json!({"serial": serial, "reason": "stolen"}),
+        )
+        .await;
+    assert_eq!(r["revoked"], json!([serial]));
+    let t = srv
+        .ok(&format!("{test_url}?trust=true"), bea, json!({}))
+        .await;
+    assert_eq!(t["error_code"], "host_certificate_revoked", "{t}");
+    let info = srv.get(&cert_url, bea).await.body;
+    assert!(info["certificate"].is_null(), "{info}");
+    // The key itself: no more certificates for it.
+    srv.ok(
+        &format!("{base}/revoke"),
+        ana,
+        json!({"public_key": public}),
+    )
+    .await;
+    let r = srv
+        .post(&cert_url, ana, json!({"public_key": public}))
+        .await;
+    assert_eq!((r.status, r.code()), (403, "certificate_key_revoked"));
+
+    // Disabled: known hosts again. The user CA stays.
+    assert_eq!(srv.delete(&base, ana).await.code(), "confirmation_required");
+    let gone = srv.delete(&format!("{base}?confirm=Ops"), ana).await;
+    assert_eq!(gone.body["retired"], 2, "{}", gone.body);
+    let t = srv.ok(&test_url, bea, json!({})).await;
+    assert_eq!(t["error_code"], "host_key_unknown", "{t}");
+    let users = srv
+        .get(&format!("/api/v1/teams/{}/ca", w.team), ana)
+        .await
+        .body;
+    assert_eq!(users["ca"]["id"], user_ca["ca"]["id"]);
+    let audit = srv
+        .get(&format!("/api/v1/teams/{}/audit", w.team), ana)
+        .await
+        .body
+        .to_string();
+    for action in [
+        "host_ca.create",
+        "host_ca.rotate",
+        "host_ca.disable",
+        "host_cert.issue",
+        "host_cert.revoke",
+    ] {
+        assert!(audit.contains(action), "{action}: {audit}");
+    }
+}
+
+#[tokio::test]
+async fn several_people_approve_a_request() {
+    let w = world("use_only").await;
+    let (srv, ana, bea, carla) = (&w.srv, &w.ana, &w.bea, &w.carla);
+    let host = w
+        .host("db", "db.example.com", json!({}), json!({"password": "pw"}))
+        .await;
+    let policies = format!("/api/v1/vaults/{}/access-policies", w.prod);
+    let set = |policy: Value| {
+        srv.put(
+            &policies,
+            ana,
+            json!({"target_kind": "host", "target_id": host, "policy": policy}),
+        )
+    };
+    // One manager is not two people.
+    let r = set(json!({"mode": "approval", "approvals_needed": 2})).await;
+    assert_eq!((r.status, r.code()), (400, "access_not_enough_approvers"));
+    assert_eq!(
+        (
+            r.body["error"]["eligible"].as_i64(),
+            r.body["error"]["needed"].as_i64()
+        ),
+        (Some(1), Some(2)),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        set(json!({"mode": "approval", "approvals_needed": 0}))
+            .await
+            .code(),
+        "invalid_policy"
+    );
+    let two = json!({"mode": "approval", "approvals_needed": 2, "approvers": [ana.id, bea.id]});
+    let r = set(two).await;
+    assert_eq!(r.body["policy"]["approvals_needed"], 2, "{}", r.body);
+    // An app that does not know the field keeps the number.
+    let r =
+        set(json!({"mode": "approval", "approvers": [ana.id, bea.id], "max_minutes": 90})).await;
+    assert_eq!(r.body["policy"]["approvals_needed"], 2, "{}", r.body);
+    let r = set(json!({"mode": "approval", "approvers": [ana.id]})).await;
+    assert_eq!(r.code(), "access_not_enough_approvers");
+
+    let ask = |u: &'static str| json!({"host_id": host, "minutes": 60, "reason": u});
+    // Bea approves, so for her there is only one other person.
+    let r = srv.post("/api/v1/access-requests", bea, ask("b")).await;
+    assert_eq!((r.status, r.code()), (409, "access_not_enough_approvers"));
+
+    let req = srv.ok("/api/v1/access-requests", carla, ask("c")).await;
+    let id = req["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        (req["approvals_needed"].as_i64(), req["approvals"].clone()),
+        (Some(2), json!([]))
+    );
+    let mut ws = srv.events(carla).await;
+    let url = format!("/api/v1/access-requests/{id}");
+    let one = srv
+        .ok(
+            &format!("{url}/approve"),
+            ana,
+            json!({"minutes": 30, "reason": "ok"}),
+        )
+        .await;
+    assert_eq!(
+        (one["status"].as_str(), one["can_decide"].as_bool()),
+        (Some("pending"), Some(false))
+    );
+    assert_eq!(one["approvals"][0]["user_id"], json!(ana.id));
+    assert_eq!(one["approvals"][0]["name"], "Ana");
+    let ev = wait_event(&mut ws, |v| v["event"] == "updated").await;
+    assert_eq!(ev["request"]["approvals"].as_array().unwrap().len(), 1);
+    // Still closed; the same person does not count twice.
+    let a = srv
+        .get(&format!("/api/v1/hosts/{host}/access"), carla)
+        .await
+        .body;
+    assert_eq!(
+        (
+            a["allowed"].as_bool(),
+            a["pending"]["approvals"].as_array().unwrap().len()
+        ),
+        (Some(false), 1)
+    );
+    let r = srv.post(&format!("{url}/approve"), ana, json!({})).await;
+    assert_eq!((r.status, r.code()), (409, "access_already_approved"));
+    assert_eq!(
+        srv.get(&url, bea).await.body["can_decide"],
+        true,
+        "Bea has not decided"
+    );
+    let done = srv
+        .ok(&format!("{url}/approve"), bea, json!({"minutes": 45}))
+        .await;
+    assert_eq!(
+        (
+            done["status"].as_str(),
+            done["minutes"].as_i64(),
+            done["active"].as_bool()
+        ),
+        (Some("approved"), Some(30), Some(true)),
+        "the shortest window: {done}"
+    );
+    let a = srv
+        .get(&format!("/api/v1/hosts/{host}/access"), carla)
+        .await
+        .body;
+    assert_eq!(a["allowed"], true);
+
+    // One "no" is enough, also after an approval.
+    srv.ok(&format!("{url}/revoke"), ana, json!({})).await;
+    let req = srv.ok("/api/v1/access-requests", carla, ask("again")).await;
+    let url = format!("/api/v1/access-requests/{}", req["id"].as_str().unwrap());
+    srv.ok(&format!("{url}/approve"), ana, json!({})).await;
+    let no = srv.ok(&format!("{url}/deny"), bea, json!({})).await;
+    assert_eq!(no["status"], "denied");
+    let audit = srv
+        .get(&format!("/api/v1/vaults/{}/audit", w.prod), ana)
+        .await
+        .body
+        .to_string();
+    assert!(
+        audit.contains("\"complete\":false") && audit.contains("\"complete\":true"),
+        "{audit}"
+    );
 }
 
 #[tokio::test]
@@ -1810,4 +2172,6 @@ async fn fine_roles_and_compatibility() {
         .await
         .unwrap();
     assert_eq!(info["features"]["teams_security"]["roles_v2"], true);
+    assert_eq!(info["features"]["teams_security"]["host_ca"], true);
+    assert_eq!(info["features"]["teams_security"]["multi_approval"], true);
 }

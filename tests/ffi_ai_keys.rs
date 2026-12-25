@@ -80,6 +80,7 @@ fn own_ai_keys() {
         group_id: None,
         tag: None,
         fan_out: false,
+        profile: None,
     };
     assert!(matches!(
         block_on(core.create_ai_task(task)),

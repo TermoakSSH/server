@@ -316,6 +316,7 @@ fn connect_only_member_uses_team_certificates_from_the_device() {
             source_address: None,
             force_command: None,
             record_sessions: true,
+            approvals_needed: None,
         },
     ))
     .unwrap();

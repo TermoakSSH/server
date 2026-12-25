@@ -113,6 +113,7 @@ impl From<CoreError> for ApiError {
                     | codes::ACCESS_REQUEST_EXISTS
                     | codes::ACCESS_REQUEST_NOT_NEEDED
                     | codes::ACCESS_REQUEST_CLOSED
+                    | codes::ACCESS_ALREADY_APPROVED
                     | codes::TEAM_2FA_REQUIRED
                     | codes::POLICY_REQUIRES_2FA
                     | codes::E2EE_LOCKED
@@ -170,6 +171,11 @@ impl From<SshError> for ApiError {
             SshError::HostKeyUnknown { .. } => {
                 ApiError::new(StatusCode::CONFLICT, "host_key_unknown", e.to_string())
             }
+            SshError::HostCertificateRevoked { .. } => ApiError::new(
+                StatusCode::CONFLICT,
+                codes::HOST_CERTIFICATE_REVOKED,
+                e.to_string(),
+            ),
             SshError::HostKeyRejected { .. } => {
                 ApiError::new(StatusCode::CONFLICT, "host_key_rejected", e.to_string())
             }

@@ -191,11 +191,10 @@ async fn remove(
         Err(_) => Vec::new(),
     };
     st.store.delete_team(id).await?;
-    // Its CA stops signing (0.7 phase 4b).
-    let _ = st
-        .store
-        .disable_ca(termoak_core::store::security::CaOwner::Team(id))
-        .await;
+    // Its CAs stop signing (0.7 phase 4b; the hosts' one, 0.8).
+    let owner = termoak_core::store::security::CaOwner::Team(id);
+    let _ = st.store.disable_ca(owner).await;
+    let _ = st.store.disable_ca(owner.hosts()).await;
     crate::routes::networks::down_later(&st, networks);
     for v in &team_vaults {
         st.sessions.close_for_vault(None, *v).await;
@@ -528,7 +527,7 @@ async fn remove_member(
     let revoked = st
         .store
         .revoke_certificates(
-            Some(termoak_core::store::security::CaOwner::Team(id)),
+            Some(termoak_core::store::security::CaOwner::Team(id).into()),
             termoak_core::store::security::CertSelector::User(user_id),
             u.id(),
             Some("removed from the team".into()),

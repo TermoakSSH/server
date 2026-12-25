@@ -481,6 +481,10 @@ pub struct HostTest {
     pub latency_ms: u64,
     pub fingerprint: Option<String>,
     pub key_type: Option<String>,
+    /// Fingerprint of the certificate authority that vouched for the key
+    /// (0.8; none: known hosts did).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_ca: Option<String>,
     pub os: Option<String>,
     pub banner: Option<String>,
     pub error: Option<String>,
@@ -536,6 +540,7 @@ async fn test_host(
             key_type: None,
             os: None,
             banner: None,
+            server_ca: None,
             error: Some(e.message),
             error_code: Some(e.code.into()),
             network: None,
@@ -589,6 +594,7 @@ async fn test_host(
                 latency_ms: latency,
                 fingerprint: info.server_fingerprint,
                 key_type: info.server_key_type,
+                server_ca: info.server_ca,
                 os,
                 banner: info.banner,
                 error: None,
@@ -610,6 +616,11 @@ async fn test_host(
                 termoak_ssh::SshError::HostKeyChanged { actual, .. } => {
                     ("host_key_changed", Some(actual.clone()), None)
                 }
+                termoak_ssh::SshError::HostCertificateRevoked { .. } => (
+                    termoak_core::error::codes::HOST_CERTIFICATE_REVOKED,
+                    None,
+                    None,
+                ),
                 termoak_ssh::SshError::Auth { .. } => ("auth_failed", None, None),
                 termoak_ssh::SshError::Timeout(_) => ("timeout", None, None),
                 // network_unavailable, network_dial_failed...
@@ -623,6 +634,7 @@ async fn test_host(
                 latency_ms: started.elapsed().as_millis() as u64,
                 fingerprint,
                 key_type,
+                server_ca: None,
                 os: None,
                 banner: None,
                 error: Some(e.to_string()),

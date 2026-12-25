@@ -547,6 +547,10 @@ async fn info(State(st): State<AppState>) -> ApiResult<Json<Value>> {
                 "policies": true,
                 "roles_v2": true,
                 "recording_upload": true,
+                // 0.8: certificates for hosts, and requests that several
+                // people must approve.
+                "host_ca": true,
+                "multi_approval": true,
             },
             // End-to-end encrypted vaults (0.7 phase 5a, docs/E2EE-SSO-AUDIT.md
             // §2): `/me/e2ee`, `/vaults/{id}/e2ee*`, sealed secrets in sync v2
